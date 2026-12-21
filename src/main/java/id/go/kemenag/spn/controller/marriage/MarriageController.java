@@ -34,7 +34,7 @@ public class MarriageController {
     @GetMapping("/application")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_MARRIAGE_PROCESSOR)
-    @Operation(summary = "get all", description = "get all application")
+    @Operation(summary = "get application", description = "get all application")
     List<ApplicationMarriageResponse> findAllApplication() {
         return applicationMarriageService.findAllApplicationBasedOnHandler();
     }
@@ -42,7 +42,7 @@ public class MarriageController {
     @GetMapping("/{applicationId}/application")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_MARRIAGE_PROCESSOR)
-    @Operation(summary = "get", description = "get application by Id")
+    @Operation(summary = "get application", description = "get application by Id")
     ApplicationMarriageResponse findApplicationById(@PathVariable UUID applicationId) {
         return this.applicationMarriageService.findApplicationByIdBasedOnHandler(applicationId);
     }
@@ -50,7 +50,7 @@ public class MarriageController {
     @PutMapping("/{applicationId}/application")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_MARRIAGE_PROCESSOR)
-    @Operation(summary = "update", description = "update application by id")
+    @Operation(summary = "update application", description = "update application by id")
     ApplicationMarriageUpdateResponse updateApplicationById(
         @PathVariable UUID applicationId,
         @RequestBody @Valid ApplicationMarriageUpdateRequest request
@@ -61,7 +61,7 @@ public class MarriageController {
     @PutMapping("/application/approve")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_MARRIAGE_PROCESSOR)
-    @Operation(summary = "update", description = "approve application")
+    @Operation(summary = "approve application", description = "approve application")
     ApplicationMarriageApproveResponse approveApplication(@RequestBody @Valid ApplicationMarriageApproveRequest request) {
         return this.applicationMarriageService.approveApplication(request);
     }
@@ -69,7 +69,7 @@ public class MarriageController {
     @GetMapping("/download/document/{applicationId}")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_HEADMAN)
-    @Operation(summary = "download", description = "download marriage document")
+    @Operation(summary = "download document", description = "download marriage document")
     ResponseEntity<byte[]> downloadMarriageDocument(@PathVariable UUID applicationId) {
         byte[] document = this.applicationMarriageService.downloadMarriageDocument(applicationId);
         return ResponseEntity

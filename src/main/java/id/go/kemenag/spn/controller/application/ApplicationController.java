@@ -37,7 +37,7 @@ public class ApplicationController {
     @PostMapping(value = "/marriage", produces = "application/json")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("@apiKeyChecker.isValid()")
-    @Operation(summary = "create", description = "create a new marriage application")
+    @Operation(summary = "create marriage application", description = "create a new marriage application")
     ApplicationCreateResponse createMarriage(@RequestBody @Valid ApplicationMarriageCreateRequest request) {
         return this.applicationMarriageService.createMarriage(request);
     }
@@ -45,7 +45,7 @@ public class ApplicationController {
     @PostMapping(value = "/divorce", produces = "application/json")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("@apiKeyChecker.isValid()")
-    @Operation(summary = "create", description = "create a new divorce application")
+    @Operation(summary = "create divorce application", description = "create a new divorce application")
     ApplicationCreateResponse createDivorce(@RequestBody @Valid ApplicationDivorceCreateRequest request) {
         return this.applicationDivorceService.createDivorce(request);
     }
@@ -53,7 +53,7 @@ public class ApplicationController {
     @GetMapping(value = "/marriage/status", produces = "application/json")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize("@apiKeyChecker.isValid()")
-    @Operation(summary = "get", description = "get application status by id")
+    @Operation(summary = "get application status", description = "get application status by id")
     ApplicationMarriageStatusResponse checkMarriageStatus(@RequestBody @Valid ApplicationMarriageRequest request) {
         return this.applicationMarriageService.checkMarriageStatus(request);
     }
@@ -61,7 +61,7 @@ public class ApplicationController {
     @GetMapping(value = "/divorce/{applicationNumber}/status", produces = "application/json")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize("@apiKeyChecker.isValid()")
-    @Operation(summary = "get", description = "get application status by id")
+    @Operation(summary = "get application status", description = "get application status by id")
     ApplicationDivorceStatusResponse checkDivorceStatus(@PathVariable String applicationNumber) {
         return this.applicationDivorceService.checkDivorceStatus(applicationNumber);
     }
