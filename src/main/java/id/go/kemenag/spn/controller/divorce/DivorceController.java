@@ -32,7 +32,7 @@ public class DivorceController {
     @GetMapping("/application")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_ADMINISTRATOR)
-    @Operation(summary = "get all", description = "get all application")
+    @Operation(summary = "get application", description = "get all application")
     List<ApplicationDivorceResponse> findAllApplication() {
         return this.applicationDivorceService.findAllApplicationBasedOnHandler();
     }
@@ -40,7 +40,7 @@ public class DivorceController {
     @GetMapping("/{applicationId}/application")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_ADMINISTRATOR)
-    @Operation(summary = "get", description = "get application by Id")
+    @Operation(summary = "get application", description = "get application by Id")
     ApplicationDivorceResponse findApplicationById(@PathVariable UUID applicationId) {
         return this.applicationDivorceService.findApplicationByIdBasedOnHandler(applicationId);
     }
@@ -48,7 +48,7 @@ public class DivorceController {
     @PutMapping("/application/done")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize(AuthConstant.ROLE_ADMINISTRATOR)
-    @Operation(summary = "done", description = "done application progress")
+    @Operation(summary = "done application", description = "done application progress")
     ApplicationDivorceDoneResponse doneApplication(@Valid @RequestBody ApplicationDivorceDoneRequest request) {
         return this.applicationDivorceService.doneApplication(request);
     }
@@ -56,7 +56,7 @@ public class DivorceController {
     @GetMapping("/download/document/{applicationNumber}")
     @ResponseStatus(HttpStatus.OK)
     @PreAuthorize("@apiKeyChecker.isValid()")
-    @Operation(summary = "download", description = "download divorce document")
+    @Operation(summary = "download document", description = "download divorce document")
     ResponseEntity<byte[]> downloadDivorceDocument(@PathVariable String applicationNumber) {
         byte[] document = this.applicationDivorceService.downloadDivorceDocument(applicationNumber);
         return ResponseEntity

@@ -26,7 +26,6 @@ public class MainActivity implements JavaDelegate {
     public void execute(DelegateExecution delegateExecution) throws Exception {
         UUID applicationId = (UUID) delegateExecution.getVariable(WorkflowConstant.APPLICATION_ID_VARIABLE);
         Boolean cancelled = (Boolean) delegateExecution.getVariable(WorkflowConstant.CANCELLED_APPLICATION_VARIABLE);
-
         /**
          * Currently by passed
          * Implement trigger by user to process application

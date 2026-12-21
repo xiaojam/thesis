@@ -28,7 +28,7 @@ public class UserController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize(AuthConstant.ROLE_ADMIN)
-    @Operation(summary = "test documentation summary", description = "test documentation description")
+    @Operation(summary = "create user", description = "create user that have authentication access to the system" )
     UserResponse createUser(@RequestBody @Valid CreateUserRequest request) {
         return this.userService.createUser(request);
     }
