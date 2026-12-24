@@ -39,4 +39,6 @@ public class MarriageDocumentDto {
     private BrideDocumentDataDto brideDocumentData;
 
     private List<UpdateHistoryDto> histories;
+
+    private List<id.go.kemenag.spn.dto.signature.DigitalSignatureResponse> signatures;
 }

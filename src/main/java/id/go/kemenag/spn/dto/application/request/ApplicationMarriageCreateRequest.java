@@ -1,6 +1,7 @@
 package id.go.kemenag.spn.dto.application.request;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import id.go.kemenag.spn.constant.ApplicationConstant;
 import id.go.kemenag.spn.dto.bride.request.BrideCreateRequest;
 import id.go.kemenag.spn.dto.bride.request.BrideFatherCreateRequest;
 import id.go.kemenag.spn.dto.bride.request.BrideMotherCreateRequest;
@@ -15,6 +16,8 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+
+import java.util.UUID;
 
 @Data
 @Builder
@@ -58,4 +61,13 @@ public class ApplicationMarriageCreateRequest {
 
     @JsonProperty("marriage")
     private MarriageCreateRequest marriage;
+
+    @JsonProperty("process_mode")
+    private ApplicationConstant.ProcessMode processMode;
+
+    @JsonProperty("preserve_id")
+    private UUID preserveId;
+
+    @JsonProperty("digital_signature")
+    private id.go.kemenag.spn.dto.signature.DigitalSignatureRequest digitalSignature;
 }

@@ -9,6 +9,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.time.ZonedDateTime;
 
 @Data
 @Builder
@@ -62,4 +63,22 @@ public class MarriageResponse {
 
     @JsonProperty("location_type")
     private MarriageConstant.LocationType locationType;
+
+    @JsonProperty("outside_kua")
+    private boolean outsideKua;
+
+    @JsonProperty("ntpn")
+    private String ntpn;
+
+    @JsonProperty("payment_status")
+    private MarriageConstant.PaymentStatus paymentStatus;
+
+    @JsonProperty("payment_verified_by")
+    private String paymentVerifiedBy;
+
+    @JsonProperty("payment_verified_at")
+    private ZonedDateTime paymentVerifiedAt;
+
+    @JsonProperty("payment_notes")
+    private String paymentNotes;
 }

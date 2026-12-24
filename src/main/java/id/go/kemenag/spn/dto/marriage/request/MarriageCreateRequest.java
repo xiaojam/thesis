@@ -62,4 +62,7 @@ public class MarriageCreateRequest {
 
     @JsonProperty("location_type")
     private MarriageConstant.LocationType locationType;
+
+    @JsonProperty("ntpn")
+    private String ntpn;
 }

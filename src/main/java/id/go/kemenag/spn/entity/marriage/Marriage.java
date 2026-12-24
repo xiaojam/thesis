@@ -9,6 +9,7 @@ import lombok.*;
 import org.hibernate.annotations.UuidGenerator;
 
 import java.time.LocalDateTime;
+import java.time.ZonedDateTime;
 import java.util.UUID;
 
 @Data
@@ -83,4 +84,26 @@ public class Marriage extends BaseEntity {
     @Column
     @Enumerated(EnumType.STRING)
     private MarriageConstant.LocationType locationType;
+
+    @Column(columnDefinition = "TEXT")
+    private String ntpn;
+
+    @Column(columnDefinition = "TEXT")
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private MarriageConstant.PaymentStatus paymentStatus = MarriageConstant.PaymentStatus.NOT_REQUIRED;
+
+    @Column(columnDefinition = "TEXT")
+    private String paymentVerifiedBy;
+
+    @Column
+    private ZonedDateTime paymentVerifiedAt;
+
+    @Column(columnDefinition = "TEXT")
+    private String paymentNotes;
+
+    @Column(columnDefinition = "TEXT")
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private MarriageConstant.EventProgressStatus nikahStatus = MarriageConstant.EventProgressStatus.SCHEDULED;
 }

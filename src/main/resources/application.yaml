@@ -13,15 +13,14 @@ spring:
 #            descriptor:
 #              sql:
 #                BasicBinder: TRACE
-  flyway:
-    locations: classpath:db/migration
-    validateOnMigrate: false
-    validateMigrationNaming: true
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    enabled: true
   application:
     name: spn
     version: v0.0.1
   datasource:
-    url: jdbc:postgresql://localhost:5430/spn
+    url: jdbc:postgresql://localhost:15432/spn
     username: admin
     password: "@Rojam456"
     hikari:
@@ -29,15 +28,22 @@ spring:
   data:
     redis:
       host: localhost
-      port: 6379
+      port: 16379
       password: Rojam456
       timeout: 60000
 
-camunda:
-  bpm:
-    admin-user:
-      id: xiaojam
-      password: "@Rojam456"
+temporal:
+  target: localhost:17233
+  namespace: default
+  task-queue: MARRIAGE_TASK_QUEUE
+  worker-enabled: true
+
+server:
+  port: 18080
+
+telegram:
+  bot-token: ""
+  frontend-base-url: "http://localhost:15173"
 
 setting:
   security:

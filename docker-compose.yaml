@@ -1,23 +1,46 @@
-version: "3.8"
+name: ayonikah
+
 services:
   spn-db:
     image: postgres
+    container_name: ayonikah-db
     ports:
-      - "5430:5432"
+      - "15432:5432"
     environment:
       POSTGRES_DB: spn
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: "@Rojam456"
+    networks:
+      - ayonikah-network
 
   redis:
     image: redis:latest
-    container_name: redis
+    container_name: ayonikah-redis
     restart: always
     ports:
-      - "6379:6379"
+      - "16379:6379"
     command: redis-server --requirepass Rojam456
     volumes:
       - redis_data:/data
+    networks:
+      - ayonikah-network
+
+  temporal:
+    image: temporalio/temporal:latest
+    container_name: ayonikah-temporal
+    restart: always
+    ports:
+      - "17233:7233"
+      - "18233:8233"
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--port", "7233", "--ui-port", "8233"]
+    networks:
+      - ayonikah-network
+
+networks:
+  ayonikah-network:
+    name: ayonikah-network
+    driver: bridge
 
 volumes:
-  redis_data: {}
+  redis_data:
+    name: ayonikah_redis_data

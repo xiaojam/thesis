@@ -1,0 +1,243 @@
+databaseChangeLog:
+  # ============================================================================
+  # 1. SCHEMA / DDL MIGRATIONS
+  # ============================================================================
+  - changeSet:
+      id: V1_0_202506010153__create-application-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506010153__create-application-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506010339__create-bride-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506010339__create-bride-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506010359__create-groom-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506010359__create-groom-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020337__create-bride-father-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020337__create-bride-father-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020339__create-bride-mother-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020339__create-bride-mother-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020341__create-groom-father-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020341__create-groom-father-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020343__create-groom-mother-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020343__create-groom-mother-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020345__create-guardian-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020345__create-guardian-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020348__create-marriage-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020348__create-marriage-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020355__create-previous-partner-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020355__create-previous-partner-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202506020404__create-user-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202506020404__create-user-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202508201914__fk-bride-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202508201914__fk-bride-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202508202158__fk-groom-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202508202158__fk-groom-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202508261917__add-application-fk
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202508261917__add-application-fk.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202509010225__create-master-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202509010225__create-master-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202509010238__create-application-handler-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202509010238__create-application-handler-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202509040526__create-document-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202509040526__create-document-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202509041337__fk-marriage-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202509041337__fk-marriage-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202601010101__create-update-history-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202601010101__create-update-history-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612220001__create-marriage-attachment-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612220001__create-marriage-attachment-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612230001__create-marriage-preserve-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230001__create-marriage-preserve-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612230002__create-rafak-schedule-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230002__create-rafak-schedule-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612240001__create-digital-signature-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612240001__create-digital-signature-table.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612240002__create-parent-consent-table
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612240002__create-parent-consent-table.sql
+            splitStatements: true
+            stripComments: true
+
+  # ============================================================================
+  # 2. SEED DATA (SELALU DI AKHIR)
+  # ============================================================================
+  - changeSet:
+      id: V1_0_202612230090__seed-user-data
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230090__seed-user-data.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612230092__seed-master-document-data
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230092__seed-master-document-data.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612230093__seed-document-templates-data
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230093__seed-document-templates-data.sql
+            splitStatements: true
+            stripComments: true
+  # ============================================================================
+  # 3. DUMMY PREVIEW DATA (hapus sebelum production)
+  # ============================================================================
+  - changeSet:
+      id: V1_0_202612230094__seed-dummy-preview-data
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230094__seed-dummy-preview-data.sql
+            splitStatements: true
+            stripComments: true
+  - changeSet:
+      id: V1_0_202612230095__seed-all-users-single-preview-data
+      author: spn
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/V1_0_202612230095__seed-all-users-single-preview-data.sql
+            splitStatements: true
+            stripComments: true

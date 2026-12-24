@@ -49,6 +49,22 @@ public class MarriageConstant {
         OTHER
     }
 
+    public enum PaymentStatus {
+        NOT_REQUIRED,
+        PENDING_UPLOAD,
+        PENDING_VERIFICATION,
+        APPROVED,
+        REJECTED
+    }
+
+    public enum EventProgressStatus {
+        NOT_SCHEDULED,
+        SCHEDULED,
+        ON_PROGRESS,
+        DONE,
+        CANCELLED
+    }
+
     public enum GuardianType {
         FATHER,
         GRANDFATHER,

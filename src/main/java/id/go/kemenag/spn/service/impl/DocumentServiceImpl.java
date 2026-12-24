@@ -3,15 +3,13 @@ package id.go.kemenag.spn.service.impl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
 import id.go.kemenag.spn.config.custom.CustomUserDetails;
-import id.go.kemenag.spn.constant.DivorceConstant;
+import id.go.kemenag.spn.constant.ApplicationConstant;
 import id.go.kemenag.spn.constant.DocumentConstant;
 import id.go.kemenag.spn.constant.FormatterConstant;
-import id.go.kemenag.spn.dto.document.divorce.*;
 import id.go.kemenag.spn.dto.document.marriage.*;
 import id.go.kemenag.spn.dto.document.updatehistory.UpdateHistoryDto;
 import id.go.kemenag.spn.entity.Application;
 import id.go.kemenag.spn.entity.UpdateHistory;
-import id.go.kemenag.spn.entity.divorce.*;
 import id.go.kemenag.spn.entity.document.DocumentConfig;
 import id.go.kemenag.spn.entity.document.DocumentTemplate;
 import id.go.kemenag.spn.entity.document.GeneratedDocument;
@@ -27,7 +25,7 @@ import id.go.kemenag.spn.service.UpdateHistoryService;
 import id.go.kemenag.spn.service.master.MasterService;
 import id.go.kemenag.spn.util.CommonUtil;
 import lombok.extern.slf4j.Slf4j;
-import org.flywaydb.core.internal.util.StringUtils;
+import org.springframework.util.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.repository.query.Param;
 import org.springframework.http.HttpStatus;
@@ -82,12 +80,20 @@ public class DocumentServiceImpl implements DocumentService {
         CustomUserDetails user,
         DocumentConstant.BundleMarriageType bundleMarriageType
     ) {
+        if (ApplicationConstant.Status.DONE.equals(marriage.getApplication().getStatus())) {
+            byte[] fromSnapshot = this.tryRenderFromSnapshot(marriage);
+            if (fromSnapshot != null) {
+                return fromSnapshot;
+            }
+        }
+
         Set<String> alreadyAddedFiles = new HashSet<>();
 
         MarriageDocumentDto globalContext = this.buildMarriageContext(marriage, user);
+        String workplaceCode = user != null ? user.getWorkplaceCode() : marriage.getBride().getSubDistrictCode();
 
         if (DocumentConstant.BundleMarriageType.COMPLETE.equals(bundleMarriageType)) {
-            return this.processAllDocuments(marriage, globalContext, user.getWorkplaceCode(), alreadyAddedFiles);
+            return this.processAllDocuments(marriage, globalContext, workplaceCode, alreadyAddedFiles);
         }
 
         var isBride = DocumentConstant.BundleMarriageType.BRIDE_ONLY.equals(bundleMarriageType);
@@ -98,12 +104,12 @@ public class DocumentServiceImpl implements DocumentService {
             isBride
         );
 
-        if  (isBride) {
+        if (isBride) {
             return this.processBrideMarriageDocument(
                 marriage,
                 globalContext,
                 documentTypes,
-                user.getWorkplaceCode(),
+                workplaceCode,
                 alreadyAddedFiles
             );
         }
@@ -112,9 +118,110 @@ public class DocumentServiceImpl implements DocumentService {
             marriage,
             globalContext,
             documentTypes,
-            user.getWorkplaceCode(),
+            workplaceCode,
             alreadyAddedFiles
         );
+    }
+
+    @Override
+    @Transactional
+    public byte[] redownloadMarriageDocument(Marriage marriage) {
+        byte[] fromSnapshot = this.tryRenderFromSnapshot(marriage);
+        if (fromSnapshot != null) {
+            return fromSnapshot;
+        }
+        return this.downloadMarriageDocument(marriage, null, DocumentConstant.BundleMarriageType.COMPLETE);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String previewMarriageDocumentHtml(Marriage marriage) {
+        MarriageDocumentDto globalContext = this.buildMarriageContext(marriage, null);
+        List<DocumentConstant.DocumentType> types = new ArrayList<>();
+        types.addAll(this.getMarriageDocumentTypes(isPreviousPartnerDeceased(marriage, false), false));
+        types.addAll(this.getMarriageDocumentTypes(isPreviousPartnerDeceased(marriage, true), true));
+
+        if (globalContext.getHistories() == null || globalContext.getHistories().isEmpty()) {
+            types.removeIf(t -> t == DocumentConstant.DocumentType.UPDATE_HISTORY);
+        }
+        if (globalContext.getSignatures() == null || globalContext.getSignatures().isEmpty()) {
+            types.removeIf(t -> t == DocumentConstant.DocumentType.DIGITAL_SIGNATURE);
+        }
+
+        Set<DocumentConstant.DocumentType> seen = new LinkedHashSet<>(types);
+        StringBuilder html = new StringBuilder();
+        html.append("<!DOCTYPE html><html lang=\"id\"><head><meta charset=\"UTF-8\"/>")
+            .append("<title>Pratinjau Dokumen Nikah</title>")
+            .append("<style>body{margin:0;padding:16px;background:#e2e8f0;font-family:'Times New Roman',serif;}")
+            .append(".doc-sheet{background:#fff;max-width:210mm;margin:0 auto 20px;padding:18mm;box-shadow:0 4px 16px rgba(0,0,0,0.12);}")
+            .append("@media print{body{background:#fff;padding:0;}.doc-sheet{box-shadow:none;margin:0;page-break-after:always;}}")
+            .append("</style></head><body>");
+
+        for (DocumentConstant.DocumentType docType : seen) {
+            String templatePath = getFallbackTemplatePath(docType);
+            if (templatePath == null) continue;
+            Context ctx = new Context();
+            ctx.setVariable("ctx", globalContext);
+            String rendered = this.templateEngine.process(templatePath, ctx);
+            String styleBlock = extractTagInner(rendered, "style");
+            String bodyBlock = extractTagInner(rendered, "body");
+            html.append("<div class=\"doc-sheet\">");
+            if (!styleBlock.isEmpty()) {
+                html.append("<style>").append(styleBlock).append("</style>");
+            }
+            html.append(bodyBlock.isEmpty() ? rendered : bodyBlock);
+            html.append("</div>");
+        }
+
+        html.append("</body></html>");
+        return html.toString();
+    }
+
+    private String extractTagInner(String html, String tag) {
+        String open = "<" + tag;
+        String close = "</" + tag + ">";
+        int start = html.indexOf(open);
+        if (start < 0) return "";
+        int gt = html.indexOf(">", start);
+        int end = html.indexOf(close, gt);
+        if (gt < 0 || end < 0) return "";
+        return html.substring(gt + 1, end);
+    }
+
+    private byte[] tryRenderFromSnapshot(Marriage marriage) {
+        List<GeneratedDocument> existingDocs = this.generatedDocumentRepository
+            .findAllByApplicationIdAndDeletedFalseOrderByCreatedAtAsc(marriage.getApplication().getId());
+
+        if (existingDocs == null || existingDocs.isEmpty()) {
+            return null;
+        }
+
+        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
+        Set<String> added = new HashSet<>();
+        try (ZipOutputStream zos = new ZipOutputStream(byteArrayOutputStream)) {
+            for (GeneratedDocument doc : existingDocs) {
+                if (doc.getDataSnapshot() == null || doc.getDocumentTemplate() == null) {
+                    continue;
+                }
+                MarriageDocumentDto snapshotDto = this.objectMapper.readValue(doc.getDataSnapshot(), MarriageDocumentDto.class);
+                Context thymeleafContext = new Context();
+                thymeleafContext.setVariable("ctx", snapshotDto);
+
+                byte[] pdfBytes = generatePdfFromTemplate(doc.getDocumentTemplate().getFilePath(), thymeleafContext);
+                String fileName = doc.getFilePath() != null
+                    ? doc.getFilePath()
+                    : generatePdfFilename(doc.getDocumentTemplate().getDocumentType(), marriage);
+                if (!added.contains(fileName)) {
+                    addFileToZip(zos, fileName, pdfBytes);
+                    added.add(fileName);
+                }
+            }
+        } catch (Exception e) {
+            log.error("Gagal merender ulang dokumen dari snapshot untuk aplikasi {}: {}", marriage.getApplication().getId(), e.getMessage(), e);
+            return null;
+        }
+
+        return added.isEmpty() ? null : byteArrayOutputStream.toByteArray();
     }
 
     private byte[] processAllDocuments(
@@ -223,8 +330,63 @@ public class DocumentServiceImpl implements DocumentService {
         dto.setBrideDocumentData(brideDocumentDataDto);
         dto.setGroomDocumentData(groomDocumentDataDto);
         dto.setHistories(histories);
+        dto.setSignatures(this.processSignaturesDto(marriage.getApplication().getId()));
         
         return dto;
+    }
+
+    @Autowired(required = false)
+    private id.go.kemenag.spn.repository.marriage.DigitalSignatureRepository digitalSignatureRepository;
+
+    private List<id.go.kemenag.spn.dto.signature.DigitalSignatureResponse> processSignaturesDto(UUID applicationId) {
+        if (this.digitalSignatureRepository == null || applicationId == null) {
+            return List.of();
+        }
+        var idLocale = new Locale("id", "ID");
+        var fmt = java.time.format.DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy HH:mm", idLocale);
+        return this.digitalSignatureRepository.findAllByApplicationIdAndDeletedFalseOrderBySignedAtAsc(applicationId)
+            .stream()
+            .map(s -> {
+                String role = s.getSignerRole() != null ? s.getSignerRole() : "";
+                String roleLabel = switch (role) {
+                    case "APPLICANT_BRIDE" -> "Calon Pengantin Wanita";
+                    case "APPLICANT_GROOM" -> "Calon Pengantin Pria";
+                    case "APPLICANT_COUPLE" -> "Calon Pengantin";
+                    case "BRIDE_FATHER" -> "Ayah Pengantin Wanita";
+                    case "BRIDE_MOTHER" -> "Ibu Pengantin Wanita";
+                    case "GROOM_FATHER" -> "Ayah Pengantin Pria";
+                    case "GROOM_MOTHER" -> "Ibu Pengantin Pria";
+                    case "BRIDE_PARENT" -> "Orang Tua Pengantin Wanita";
+                    case "GROOM_PARENT" -> "Orang Tua Pengantin Pria";
+                    case "PARENT_GUARDIAN" -> "Orang Tua / Wali";
+                    case "GUARDIAN" -> "Wali Nikah";
+                    case "REGISTRAR" -> "Petugas Desa / Kelurahan";
+                    case "HEADMAN" -> "Kepala Desa / Lurah";
+                    case "OFFICER" -> "Petugas KUA";
+                    case "APPROVER" -> "Kepala KUA";
+                    default -> role;
+                };
+                String sigType = switch (role) {
+                    case "REGISTRAR", "OFFICER" -> "Paraf";
+                    case "BRIDE_FATHER", "BRIDE_MOTHER", "GROOM_FATHER", "GROOM_MOTHER", "BRIDE_PARENT", "GROOM_PARENT", "PARENT_GUARDIAN" -> "Verifikasi Langsung";
+                    default -> "Tanda Tangan";
+                };
+                String formattedDate = s.getSignedAt() != null ? s.getSignedAt().format(fmt) : "-";
+                return id.go.kemenag.spn.dto.signature.DigitalSignatureResponse.builder()
+                    .id(s.getId())
+                    .applicationId(applicationId)
+                    .signerName(s.getSignerName())
+                    .signerRole(s.getSignerRole())
+                    .roleLabel(roleLabel)
+                    .signatureType(sigType)
+                    .signerIdentifier(s.getSignerIdentifier())
+                    .signatureData(s.getSignatureData())
+                    .consentText(s.getConsentText())
+                    .signedAt(s.getSignedAt())
+                    .signedAtFormatted(formattedDate)
+                    .build();
+            })
+            .toList();
     }
 
     private List<UpdateHistoryDto> processHistoriesDto(UUID applicationId) {
@@ -255,236 +417,6 @@ public class DocumentServiceImpl implements DocumentService {
     @Transactional
     public DocumentConfig findByWorkplaceIdAndServiceType(String workplaceId, DocumentConstant.ServiceType serviceType) {
         return this.documentConfigRepository.findByWorkplace_CodeAndServiceTypeAndDeletedFalse(workplaceId, serviceType).orElse(null);
-    }
-
-    @Override
-    public byte[] downloadDivorceDocument(DivorceCase divorceCase) {
-        DivorceDocumentDto documentDto = this.buildDocumentDto(divorceCase);
-
-        Context context = new Context(INDONESIA);
-        context.setVariable("documentDto", documentDto);
-
-        DocumentConstant.DocumentType docType = this.mapCaseTypeToDocumentType(divorceCase.getCaseType());
-        DocumentConstant.ServiceType serviceType = DocumentConstant.ServiceType.DIVORCE;
-        String workplaceCode = divorceCase.getCourtCode();
-
-        DocumentTemplate template = this.findTemplateByContext(docType, serviceType, workplaceCode);
-
-        String templateName = template.getFilePath();
-
-        String processedHtml = templateEngine.process(templateName, context);
-
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-        try {
-            PdfRendererBuilder builder = new PdfRendererBuilder();
-            builder.withHtmlContent(processedHtml, "file:///");
-            builder.toStream(outputStream);
-            builder.run();
-            return outputStream.toByteArray();
-        } catch (Exception e) {
-            throw new RuntimeException("Gagal membuat dokumen PDF.", e);
-        }
-    }
-
-    private DocumentConstant.DocumentType mapCaseTypeToDocumentType(DivorceConstant.CaseType caseType) {
-        if (caseType == null) {
-            return DocumentConstant.DocumentType.BASIC;
-        }
-
-        return switch (caseType) {
-            case COMPLETE -> DocumentConstant.DocumentType.COMPLETE;
-            case PROPERTY -> DocumentConstant.DocumentType.PROPERTY;
-            case CHILD_CUSTODY -> DocumentConstant.DocumentType.CHILD_CUSTODY;
-            default -> DocumentConstant.DocumentType.BASIC;
-        };
-    }
-
-    private DivorceDocumentDto buildDocumentDto(DivorceCase divorceCase) {
-        DivorceDocumentDto dto = new DivorceDocumentDto();
-
-        dto.setCaseType(divorceCase.getCaseType().name());
-        dto.setCaseTitle(formatCaseTitle(divorceCase.getCaseType()));
-        dto.setCourtName(divorceCase.getCourtName());
-        dto.setCourtCity(divorceCase.getCourtName());
-
-        dto.setPlaintiff(processPlaintiffDto(divorceCase.getPlaintiff()));
-        dto.setDefendant(processDefendantDto(divorceCase.getDefendant()));
-
-        dto.setMarriageData(processMarriageDto(divorceCase.getMarriageData()));
-        dto.setDivorceReason(processReasonDto(divorceCase.getDivorceReason(), divorceCase.getReconciliationAttemptDescription()));
-
-        dto.setIddahSupportAmount(CommonUtil.formatCurrency(divorceCase.getIddahSupportAmount()));
-        dto.setMutahDescription(divorceCase.getMutahDescription());
-        dto.setMaddiyahSupportAmount(CommonUtil.formatCurrency(divorceCase.getMaddiyahSupportAmount()));
-        dto.setMaddiyahDurationInMonths(formatDuration(divorceCase.getMaddiyahDurationInMonths()));
-
-        dto.setChildClaim(processChildClaimDto(divorceCase.getChildClaim()));
-        dto.setPropertyClaim(processPropertyClaimDto(divorceCase.getPropertyClaim()));
-
-        return dto;
-    }
-
-
-    private DivorceDocumentPlaintiffDto processPlaintiffDto(Plaintiff p) {
-        if (p == null) return null;
-        DivorceDocumentPlaintiffDto dto = new DivorceDocumentPlaintiffDto();
-
-        var fullName = p.getFirstName() + " " + p.getLastName();
-        var isMale = DivorceConstant.Gender.MALE.equals(p.getGender());
-        var fullAddress = CommonUtil.buildFullAddress(
-            p.getAddress(),
-            p.getRt(),
-            p.getRw(),
-            p.getSubDistrictName(),
-            p.getDistrictName(),
-            p.getCityName(),
-            p.getProvinceName(),
-            p.getZipCode()
-        );
-
-        dto.setFullName(CommonUtil.buildFullNameWithFatherName(fullName, p.getFatherName(), isMale));
-        dto.setIdentityId(p.getIdentityNumber());
-        dto.setBirth(CommonUtil.buildBirthInfo(p.getBirthPlace(), p.getBirthDate()));
-        dto.setGender(CommonUtil.normalizeGender(p.getGender()));
-        dto.setReligion(CommonUtil.normalizeReligion(p.getReligion()));
-        dto.setEducation(p.getEducation());
-        dto.setJob(p.getJob());
-        dto.setSalary(CommonUtil.formatCurrency(p.getSalary()));
-        dto.setPhoneNumber(p.getPhoneNumber());
-        dto.setAddress(fullAddress);
-        dto.setSignName(CommonUtil.simplifiedName(p.getFirstName(), p.getLastName()));
-
-        return dto;
-    }
-
-    private DivorceDocumentDefendantDto processDefendantDto(Defendant d) {
-        if (d == null) return null;
-        DivorceDocumentDefendantDto dto = new DivorceDocumentDefendantDto();
-
-        var fullName = d.getFirstName() + " " + d.getLastName();
-        var isMale = DivorceConstant.Gender.MALE.equals(d.getGender());
-
-        var fullAddress = CommonUtil.buildFullAddress(
-            d.getAddress(),
-            d.getRt(),
-            d.getRw(),
-            d.getSubDistrictName(),
-            d.getDistrictName(),
-            d.getCityName(),
-            d.getProvinceName(),
-            d.getZipCode()
-        );
-
-        dto.setFullName(CommonUtil.buildFullNameWithFatherName(fullName, d.getFatherName(), isMale));
-        dto.setIdentityId(d.getIdentityNumber());
-        dto.setBirth(CommonUtil.buildBirthInfo(d.getBirthPlace(), d.getBirthDate()));
-        dto.setGender(CommonUtil.normalizeGender(d.getGender()));
-        dto.setReligion(CommonUtil.normalizeReligion(d.getReligion()));
-        dto.setJob(d.getJob());
-        dto.setSalary(CommonUtil.formatCurrency(d.getSalary()));
-        dto.setEducation(d.getEducation());
-        dto.setPhoneNumber(d.getPhoneNumber());
-        dto.setAddress(fullAddress);
-
-        return dto;
-    }
-
-    private DivorceDocumentMarriageDataDto processMarriageDto(MarriageData m) {
-        DivorceDocumentMarriageDataDto dto = new DivorceDocumentMarriageDataDto();
-
-        dto.setMarriageDate(CommonUtil.normalizeDate(m.getMarriageDate()));
-        dto.setMarriagePlace(m.getMarriagePlace());
-        dto.setMarriageCertificateNumber(m.getMarriageCertificateNumber());
-        dto.setHouseholdAddress(m.getHouseholdAddress());
-
-        return dto;
-    }
-
-    private DivorceDocumentReasonDto processReasonDto(DivorceReason r, String reconciliationAttempt) {
-        DivorceDocumentReasonDto dto = new DivorceDocumentReasonDto();
-
-        dto.setConflictStartDate(CommonUtil.normalizeDate(r.getConflictStartDate()));
-        dto.setConflictClimaxDate(CommonUtil.normalizeDate(r.getConflictClimaxDate()));
-        dto.setSeparationDate(CommonUtil.normalizeDate(r.getSeparationDate()));
-        dto.setConflictCauses(r.getConflictCauses() != null ? r.getConflictCauses() : Collections.emptyList());
-        dto.setReconciliationAttemptDescription(reconciliationAttempt);
-        dto.setTotalSeparationDuration(
-            CommonUtil.normalizeTotalDuration(r.getSeparationDate(), r.getCreatedAt().toLocalDate())
-        );
-
-        return dto;
-    }
-
-    private DivorceDocumentChildClaimDto processChildClaimDto(ChildClaim c) {
-        if (c == null || c.getChildren() == null || c.getChildren().isEmpty()) return null;
-
-        DivorceDocumentChildClaimDto dto = new DivorceDocumentChildClaimDto();
-
-        dto.setChildCount(String.valueOf(c.getChildren().size()));
-        dto.setMonthlySupport(CommonUtil.formatCurrency(c.getMonthlySupport()));
-        dto.setChildren(
-            c.getChildren().stream()
-                .map(this::processChildDto)
-                .collect(Collectors.toList())
-        );
-
-        return dto;
-    }
-
-    private DivorceDocumentChildrenDto processChildDto(Child c) {
-        DivorceDocumentChildrenDto dto = new DivorceDocumentChildrenDto();
-
-        dto.setFullName(c.getName());
-        dto.setGender(c.getGender());
-        dto.setAge(c.getAge() != null ? c.getAge() + " tahun" : null);
-
-        return dto;
-    }
-
-    private DivorceDocumentPropertyClaimDto processPropertyClaimDto(PropertyClaim pc) {
-        if (pc == null || pc.getProperties() == null || pc.getProperties().isEmpty()) return null;
-
-        DivorceDocumentPropertyClaimDto dto = new DivorceDocumentPropertyClaimDto();
-
-        dto.setDivisionRequest(pc.getDivisionRequest());
-        dto.setProperties(
-            pc.getProperties().stream()
-                .map(this::processPropertyDto)
-                .collect(Collectors.toList())
-        );
-
-        return dto;
-    }
-
-    private DivorceDocumentPropertiesDto processPropertyDto(SharedProperty sp) {
-        DivorceDocumentPropertiesDto dto = new DivorceDocumentPropertiesDto();
-
-        dto.setPropertyType(sp.getPropertyType());
-        dto.setDescription(sp.getDescription());
-        dto.setOwnershipProof(sp.getOwnershipProof());
-        dto.setEstimatedValue(CommonUtil.formatCurrency(sp.getEstimatedValue()));
-
-        return dto;
-    }
-
-    private String formatDuration(Integer months) {
-        if (months == null) return null;
-        return months + " bulan";
-    }
-
-    private String formatCaseTitle(DivorceConstant.CaseType caseType) {
-        switch (caseType) {
-            case BASIC:
-                return "GUGATAN PERCERAIAN";
-            case CHILD_CUSTODY:
-                return "GUGATAN PERCERAIAN, HAK ASUH ANAK, DAN NAFKAH ANAK";
-            case PROPERTY:
-                return "GUGATAN PERCERAIAN DAN HARTA BERSAMA";
-            case COMPLETE:
-                return "GUGATAN PERCERAIAN, HAK ASUH ANAK, NAFKAH ANAK, DAN HARTA BERSAMA";
-            default:
-                return "GUGATAN PERCERAIAN";
-        }
     }
 
     private byte[] processBrideMarriageDocument(
@@ -897,7 +829,8 @@ public class DocumentServiceImpl implements DocumentService {
 
         var groom = marriage.getGroom();
 
-        var data = this.masterService.findByGroupNameAndCode("WILAYAH", user.getWorkplaceCode());
+        var workplaceCode = user != null ? user.getWorkplaceCode() : groom.getSubDistrictCode();
+        var data = this.masterService.findByGroupNameAndCode("WILAYAH", workplaceCode);
 
         if (data == null) {
             data = this.masterService.findByGroupNameAndCode(
@@ -940,7 +873,8 @@ public class DocumentServiceImpl implements DocumentService {
 
         var bride = marriage.getBride();
 
-        var data = this.masterService.findByGroupNameAndCode("WILAYAH", user.getWorkplaceCode());
+        var workplaceCode = user != null ? user.getWorkplaceCode() : bride.getSubDistrictCode();
+        var data = this.masterService.findByGroupNameAndCode("WILAYAH", workplaceCode);
 
         if (data == null) {
             data = this.masterService.findByGroupNameAndCode(
@@ -996,7 +930,8 @@ public class DocumentServiceImpl implements DocumentService {
                     DocumentConstant.DocumentType.N4_BRIDE,
                     DocumentConstant.DocumentType.N5_BRIDE,
                     DocumentConstant.DocumentType.WN,
-                    DocumentConstant.DocumentType.UPDATE_HISTORY
+                    DocumentConstant.DocumentType.UPDATE_HISTORY,
+                    DocumentConstant.DocumentType.DIGITAL_SIGNATURE
                 )
             );
 
@@ -1013,7 +948,8 @@ public class DocumentServiceImpl implements DocumentService {
                 DocumentConstant.DocumentType.N2_GROOM,
                 DocumentConstant.DocumentType.N4_GROOM,
                 DocumentConstant.DocumentType.N5_GROOM,
-                DocumentConstant.DocumentType.UPDATE_HISTORY
+                DocumentConstant.DocumentType.UPDATE_HISTORY,
+                DocumentConstant.DocumentType.DIGITAL_SIGNATURE
             )
         );
 
@@ -1067,26 +1003,26 @@ public class DocumentServiceImpl implements DocumentService {
         if (globalContext.getHistories().isEmpty()) {
             documentTypesToProcess.remove(DocumentConstant.DocumentType.UPDATE_HISTORY);
         }
-
-        DocumentConfig config = this.findByWorkplaceIdAndServiceType(userWorkplaceId, DocumentConstant.ServiceType.MARRIAGE);
-        if (config == null || config.isDeleted()) {
-            throw new BusinessErrorException(HttpStatus.INTERNAL_SERVER_ERROR, "Konfigurasi dokumen tidak ditemukan untuk tempat kerja: " + userWorkplaceId);
+        if (globalContext.getSignatures() == null || globalContext.getSignatures().isEmpty()) {
+            documentTypesToProcess.remove(DocumentConstant.DocumentType.DIGITAL_SIGNATURE);
         }
 
-        var configId = config.getId();
+        DocumentConfig config = this.findByWorkplaceIdAndServiceType(userWorkplaceId, DocumentConstant.ServiceType.MARRIAGE);
+        UUID configId = (config != null && !config.isDeleted()) ? config.getId() : null;
 
         for (DocumentConstant.DocumentType docType : documentTypesToProcess) {
             log.info("Membuat tipe dokumen: {} untuk aplikasi {}", docType, marriage.getApplication().getId());
 
-            var template = this.findTemplateByType(docType, configId);
-            if (template == null) {
+            var template = configId != null ? this.findTemplateByType(docType, configId) : null;
+            String templatePath = template != null ? template.getFilePath() : getFallbackTemplatePath(docType);
+            if (templatePath == null) {
                 throw new BusinessErrorException(HttpStatus.INTERNAL_SERVER_ERROR, "Template tidak ditemukan untuk tipe dokumen: " + docType);
             }
 
             Context thymeleafContext = new Context();
             thymeleafContext.setVariable("ctx", globalContext);
 
-            byte[] pdfBytes = generatePdfFromTemplate(template.getFilePath(), thymeleafContext);
+            byte[] pdfBytes = generatePdfFromTemplate(templatePath, thymeleafContext);
 
             String pdfFileName = generatePdfFilename(docType, marriage);
             if (alreadyAddedFiles.contains(pdfFileName)) {
@@ -1095,16 +1031,33 @@ public class DocumentServiceImpl implements DocumentService {
             }
             addFileToZip(zos, pdfFileName, pdfBytes);
             alreadyAddedFiles.add(pdfFileName);
-            String documentNumber = null;
+            String documentNumber = isBride
+                ? globalContext.getBrideDocumentData().getDocumentNumber()
+                : globalContext.getGroomDocumentData().getDocumentNumber();
 
-            if (isBride) {
-                documentNumber = globalContext.getBrideDocumentData().getDocumentNumber();
-            } else {
-                documentNumber = globalContext.getGroomDocumentData().getDocumentNumber();
+            if (template != null) {
+                saveGeneratedDocumentMetadata(marriage.getApplication(), template, documentNumber, pdfFileName, globalContext, LocalDate.now());
             }
-
-            saveGeneratedDocumentMetadata(marriage.getApplication(), template, documentNumber, pdfFileName, globalContext, LocalDate.now());
         }
+    }
+
+    private String getFallbackTemplatePath(DocumentConstant.DocumentType docType) {
+        return switch (docType) {
+            case N1_BRIDE -> "template-n1-bride";
+            case N1_GROOM -> "template-n1-groom";
+            case N2_BRIDE -> "template-n2-bride";
+            case N2_GROOM -> "template-n2-groom";
+            case N4_BRIDE -> "template-n4-bride";
+            case N4_GROOM -> "template-n4-groom";
+            case N5_BRIDE -> "template-n5-bride";
+            case N5_GROOM -> "template-n5-groom";
+            case N6_BRIDE -> "template-n6-bride";
+            case N6_GROOM -> "template-n6-groom";
+            case WN -> "template-wn-bride";
+            case UPDATE_HISTORY -> "template-update-history";
+            case DIGITAL_SIGNATURE -> "template-digital-signature";
+            default -> null;
+        };
     }
 
     private void addFileToZip(ZipOutputStream zos, String fileName, byte[] data) throws IOException {

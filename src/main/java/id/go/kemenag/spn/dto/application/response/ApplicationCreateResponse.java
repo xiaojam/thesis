@@ -18,6 +18,12 @@ public class ApplicationCreateResponse {
     @JsonProperty("application_id")
     private UUID applicationId;
 
+    @JsonProperty("application_code")
+    private String applicationCode;
+
+    @JsonProperty("preserve_code")
+    private String preserveCode;
+
     @JsonProperty("process_id")
     private UUID processId;
 
@@ -26,4 +32,7 @@ public class ApplicationCreateResponse {
 
     @JsonProperty("application_number")
     private String applicationNumber;
+
+    @JsonProperty("parent_consents")
+    private java.util.List<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse> parentConsents;
 }
