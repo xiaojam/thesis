@@ -6,7 +6,6 @@ import id.go.kemenag.spn.dto.application.response.*;
 import id.go.kemenag.spn.dto.bride.request.BrideFatherUpdateRequest;
 import id.go.kemenag.spn.dto.bride.request.BrideMotherUpdateRequest;
 import id.go.kemenag.spn.dto.bride.request.BrideUpdateRequest;
-import id.go.kemenag.spn.dto.camunda.request.CamundaCompleteUserTaskRequest;
 import id.go.kemenag.spn.dto.groom.request.GroomFatherUpdateRequest;
 import id.go.kemenag.spn.dto.groom.request.GroomMotherUpdateRequest;
 import id.go.kemenag.spn.dto.groom.request.GroomUpdateRequest;
@@ -25,9 +24,12 @@ import id.go.kemenag.spn.service.*;
 import id.go.kemenag.spn.service.marriage.ApplicationMarriageService;
 import id.go.kemenag.spn.service.marriage.BrideService;
 import id.go.kemenag.spn.service.marriage.GroomService;
+import id.go.kemenag.spn.service.marriage.MarriagePreserveService;
 import id.go.kemenag.spn.service.marriage.MarriageService;
 import id.go.kemenag.spn.service.master.MasterService;
 import id.go.kemenag.spn.util.CommonUtil;
+import java.time.LocalDate;
+import java.time.ZonedDateTime;
 import jakarta.validation.constraints.NotNull;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -84,7 +86,7 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
     private MarriageService marriageService;
 
     @Autowired
-    private CamundaService camundaService;
+    private WorkflowService workflowService;
 
     @Autowired
     private ApplicationHandlerService applicationHandlerService;
@@ -104,8 +106,30 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
     @Autowired
     private UserService userService;
 
+    @Autowired(required = false)
+    private MarriagePreserveService marriagePreserveService;
+
+    @Autowired(required = false)
+    private TelegramService telegramService;
+
+    @Autowired(required = false)
+    private id.go.kemenag.spn.repository.marriage.RafakScheduleRepository rafakScheduleRepository;
+
+    @Autowired(required = false)
+    private id.go.kemenag.spn.repository.marriage.DigitalSignatureRepository digitalSignatureRepository;
+
+    @Autowired(required = false)
+    private id.go.kemenag.spn.repository.marriage.ParentConsentRepository parentConsentRepository;
+
+    @Autowired(required = false)
+    private id.go.kemenag.spn.service.marriage.MarriageAttachmentService marriageAttachmentService;
+
     @Override
     public ApplicationCreateResponse createMarriage(ApplicationMarriageCreateRequest request) {
+        if (ApplicationConstant.ProcessMode.SINGLE.equals(request.getProcessMode())) {
+            return this.createSingleMarriage(request);
+        }
+
         var checkApplicationExist = this.applicationService
             .findByBrideAndGroomIdentityId(
                 request.getBride().getIdentityId(),
@@ -121,6 +145,7 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
             .builder()
             .type(ApplicationConstant.Type.MARRIAGE)
             .status(ApplicationConstant.Status.CREATED)
+            .processMode(ApplicationConstant.ProcessMode.WORKFLOW)
             .build();
 
         application = this.applicationService.save(application);
@@ -142,19 +167,92 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
         var isMuslim = MarriageConstant.Religion.ISLAM.equals(bride.getReligion())
             && MarriageConstant.Religion.ISLAM.equals(groom.getReligion());
 
-        var processId = this.camundaService.invokeMarriageProcess(
+        var processId = this.workflowService.invokeMarriageProcess(
             cancelled,
             marriage,
             isMuslim
         );
         application.setProcessId(processId);
+        application.setApplicationCode(generateApplicationCode(groom, bride, marriage));
+        if (this.marriagePreserveService != null && request.getPreserveId() != null) {
+            String telegramContact = this.marriagePreserveService.validateAndMarkCompleted(request.getPreserveId(), application.getId());
+            application.setTelegramContact(telegramContact);
+            application.setPreserveCode(this.marriagePreserveService.findPreserveCodeById(request.getPreserveId()));
+        }
+        saveApplicantDigitalSignature(application, request, bride, groom);
+        var parentConsents = evaluateAndSaveParentConsents(application, bride, brideFather, brideMother, groom, groomFather, groomMother, bride.getGuardian(), marriage);
+        if (!parentConsents.isEmpty()) {
+            application.setStatus(ApplicationConstant.Status.WAITING_PARENT_APPROVAL);
+        }
         application = this.applicationService.save(application);
 
         return ApplicationCreateResponse
             .builder()
             .applicationId(application.getId())
+            .applicationCode(application.getApplicationCode())
+            .preserveCode(application.getPreserveCode())
             .processId(processId)
-            .status(cancelled ? ApplicationConstant.Status.CANCELLED : ApplicationConstant.Status.CREATED)
+            .status(!parentConsents.isEmpty()
+                ? ApplicationConstant.Status.WAITING_PARENT_APPROVAL
+                : (cancelled ? ApplicationConstant.Status.CANCELLED : ApplicationConstant.Status.CREATED))
+            .parentConsents(parentConsents)
+            .build();
+    }
+
+    @Override
+    public ApplicationCreateResponse createSingleMarriage(ApplicationMarriageCreateRequest request) {
+        var checkApplicationExist = this.applicationService
+            .findByBrideAndGroomIdentityId(
+                request.getBride().getIdentityId(),
+                request.getGroom().getIdentityId(),
+                ApplicationConstant.Type.MARRIAGE
+            );
+
+        if (checkApplicationExist) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Pengajuan pernikahan dengan data pengantin tersebut sudah ada dalam sistem.");
+        }
+
+        var application = Application
+            .builder()
+            .type(ApplicationConstant.Type.MARRIAGE)
+            .status(ApplicationConstant.Status.DONE)
+            .processMode(ApplicationConstant.ProcessMode.SINGLE)
+            .build();
+
+        application = this.applicationService.save(application);
+
+        var brideFather = this.processBrideFather(request);
+        var brideMother = this.processBrideMother(request);
+        var groomFather = this.processGroomFather(request);
+        var groomMother = this.processGroomMother(request);
+        var guardian = this.processGuardian(request);
+        var previousGroomPartner = this.processGroomPreviousPartner(request);
+        var previousBridePartner = this.processBridePreviousPartner(request);
+
+        var bride = this.processBride(application, request, brideFather, brideMother, guardian, previousBridePartner);
+        var groom = this.processGroom(application, request, groomFather, groomMother, previousGroomPartner);
+        var marriage = this.processMarriage(request.getMarriage(), application, bride, groom);
+        application.setApplicationCode(generateApplicationCode(groom, bride, marriage));
+        if (this.marriagePreserveService != null && request.getPreserveId() != null) {
+            String telegramContact = this.marriagePreserveService.validateAndMarkCompleted(request.getPreserveId(), application.getId());
+            application.setTelegramContact(telegramContact);
+            application.setPreserveCode(this.marriagePreserveService.findPreserveCodeById(request.getPreserveId()));
+        }
+        saveApplicantDigitalSignature(application, request, bride, groom);
+        var parentConsents = evaluateAndSaveParentConsents(application, bride, brideFather, brideMother, groom, groomFather, groomMother, bride.getGuardian(), marriage);
+        if (!parentConsents.isEmpty()) {
+            application.setStatus(ApplicationConstant.Status.WAITING_PARENT_APPROVAL);
+        }
+        application = this.applicationService.save(application);
+
+        return ApplicationCreateResponse
+            .builder()
+            .applicationId(application.getId())
+            .applicationCode(application.getApplicationCode())
+            .preserveCode(application.getPreserveCode())
+            .processId(null)
+            .status(application.getStatus())
+            .parentConsents(parentConsents)
             .build();
     }
 
@@ -165,11 +263,80 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
 
         this.validateCoupleData(request, groom, bride);
 
+        var app = groom.getApplication();
+        var marriage = this.marriageService.findByApplicationId(app.getId());
+        return buildStatusResponse(app, bride, groom, marriage);
+    }
+
+    private ApplicationMarriageStatusResponse buildStatusResponse(
+        Application app,
+        Bride bride,
+        Groom groom,
+        Marriage marriage
+    ) {
+        var handlers = this.applicationHandlerService.findAllByApplicationId(app.getId());
+        boolean isDone = ApplicationConstant.Status.DONE.equals(app.getStatus());
+        List<TimelineStepResponse> timeline = new ArrayList<>();
+        if (handlers != null) {
+            for (int i = 0; i < handlers.size(); i++) {
+                var h = handlers.get(i);
+                boolean completed = isDone || (i < handlers.size() - 1);
+                timeline.add(TimelineStepResponse.builder()
+                    .role(h.getRole() != null ? h.getRole().name() : null)
+                    .workplaceCode(h.getWorkplaceCode())
+                    .handlerUsername(h.getUsername())
+                    .assignedAt(h.getCreatedAt())
+                    .completed(completed)
+                    .build());
+            }
+        }
+
+        LocalDateTime marriageDt = marriage != null ? marriage.getDatetime() : null;
+        boolean isMuslim = MarriageConstant.Religion.ISLAM.equals(bride.getReligion())
+            && MarriageConstant.Religion.ISLAM.equals(groom.getReligion());
+        boolean canCancel = !ApplicationConstant.Status.CANCELLED.equals(app.getStatus())
+            && (marriageDt == null || LocalDateTime.now().isBefore(marriageDt));
+
+        var rafakOpt = (this.rafakScheduleRepository != null)
+            ? this.rafakScheduleRepository.findFirstByApplicationIdAndDeletedFalse(app.getId())
+            : java.util.Optional.<id.go.kemenag.spn.entity.marriage.RafakSchedule>empty();
+
+        var parentConsentResponses = (this.parentConsentRepository != null)
+            ? this.parentConsentRepository.findAllByApplicationIdAndDeletedFalseOrderByCreatedAtAsc(app.getId())
+                .stream().map(this::toParentConsentResponse).toList()
+            : List.<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse>of();
+
+        var signatureResponses = this.listSignatures(app.getId());
+        boolean outsideKua = marriage != null && isOutsideKua(marriage.getLocationType());
+        LocalDate rafakDate = rafakOpt.map(r -> r.getRafakDatetime().toLocalDate()).orElse(null);
+        LocalDate nikahDate = marriageDt != null ? marriageDt.toLocalDate() : null;
+        String rafakStatus = computeEventProgressStatus(app.getStatus(), rafakDate).name();
+        String nikahStatus = computeEventProgressStatus(app.getStatus(), nikahDate).name();
+
         return ApplicationMarriageStatusResponse
             .builder()
-            .status(groom.getApplication().getStatus().name())
+            .applicationId(app.getId())
+            .status(app.getStatus().name())
+            .processMode(app.getProcessMode())
+            .muslim(isMuslim)
             .groomName(String.format("%s %s", groom.getFirstName(), groom.getLastName()))
             .brideName(String.format("%s %s", bride.getFirstName(), bride.getLastName()))
+            .marriageDatetime(marriageDt)
+            .canCancel(canCancel)
+            .rafakDatetime(rafakOpt.map(id.go.kemenag.spn.entity.marriage.RafakSchedule::getRafakDatetime).orElse(null))
+            .rafakLocation(rafakOpt.map(id.go.kemenag.spn.entity.marriage.RafakSchedule::getRafakLocation).orElse(null))
+            .rafakNotes(rafakOpt.map(id.go.kemenag.spn.entity.marriage.RafakSchedule::getRafakNotes).orElse(null))
+            .outsideKua(outsideKua)
+            .ntpn(marriage != null ? marriage.getNtpn() : null)
+            .paymentStatus(marriage != null && marriage.getPaymentStatus() != null
+                ? marriage.getPaymentStatus().name()
+                : (outsideKua ? MarriageConstant.PaymentStatus.PENDING_UPLOAD.name() : MarriageConstant.PaymentStatus.NOT_REQUIRED.name()))
+            .paymentNotes(marriage != null ? marriage.getPaymentNotes() : null)
+            .rafakStatus(rafakStatus)
+            .nikahStatus(nikahStatus)
+            .timeline(timeline)
+            .parentConsents(parentConsentResponses)
+            .digitalSignatures(signatureResponses)
             .build();
     }
 
@@ -248,7 +415,7 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
 
         var applications = this.applicationService
             .findAllABasedOnHandler(
-                List.of(ApplicationConstant.Status.PROCESSED),
+                List.of(ApplicationConstant.Status.PROCESSED, ApplicationConstant.Status.DONE),
                 ApplicationConstant.Type.MARRIAGE,
                 user.getRole(),
                 user.getWorkplaceCode()
@@ -330,31 +497,28 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
         }
 
         var handler = this.applicationHandlerService.validateHandler(request.getApplicationId());
+        var application = marriage.getApplication();
 
-        Map<String, Object>  resultMap = new HashMap<>();
+        recordOfficerSignature(application, handler, request.getApprovedStatus());
 
-        List<String> taskNames = new ArrayList<>(
-            List.of(
-                ActivityIdConstant.ACTIVITY_VILLAGE_1_REGISTRAR,
-                ActivityIdConstant.ACTIVITY_VILLAGE_1_HEADMAN,
-                ActivityIdConstant.ACTIVITY_RELIGIOUS_AFFAIRS_1_OFFICER,
-                ActivityIdConstant.ACTIVITY_RELIGIOUS_AFFAIRS_1_APPROVER,
-                ActivityIdConstant.ACTIVITY_VILLAGE_2_REGISTRAR,
-                ActivityIdConstant.ACTIVITY_VILLAGE_2_HEADMAN,
-                ActivityIdConstant.ACTIVITY_RELIGIOUS_AFFAIRS_2_OFFICER,
-                ActivityIdConstant.ACTIVITY_RELIGIOUS_AFFAIRS_2_APPROVER
-            )
-        );
-
-        resultMap.put("approvedStatus", request.getApprovedStatus().name());
-
-        this.camundaService.completeUserTask(
-            CamundaCompleteUserTaskRequest
+        if (ApplicationConstant.ProcessMode.SINGLE.equals(application.getProcessMode())
+            || application.getProcessId() == null) {
+            application.setStatus(
+                ApplicationConstant.ApprovedStatus.APPROVED.equals(request.getApprovedStatus())
+                    ? ApplicationConstant.Status.DONE
+                    : ApplicationConstant.Status.CANCELLED
+            );
+            this.applicationService.save(application);
+            return ApplicationMarriageApproveResponse
                 .builder()
-                .processInstanceId(String.valueOf(marriage.getApplication().getProcessId()))
-                .taskNames(taskNames)
-                .resultMap(resultMap)
-                .build(),
+                .applicationId(application.getId())
+                .approvedStatus(request.getApprovedStatus())
+                .build();
+        }
+
+        this.workflowService.completeUserTask(
+            application.getProcessId(),
+            request.getApprovedStatus(),
             handler
         );
 
@@ -1325,6 +1489,273 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
         return this.documentService.downloadMarriageDocument(marriage, user, bundleType);
     }
 
+    @Override
+    public byte[] redownloadMarriageDocument(UUID applicationId) {
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Application not found");
+        }
+
+        var app = marriage.getApplication();
+        boolean allowed = ApplicationConstant.Status.DONE.equals(app.getStatus())
+            || ApplicationConstant.ProcessMode.SINGLE.equals(app.getProcessMode());
+        if (!allowed) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Dokumen hanya dapat diunduh ulang jika status sudah DONE atau dalam mode SINGLE."
+            );
+        }
+
+        return this.documentService.redownloadMarriageDocument(marriage);
+    }
+
+    @Override
+    public String previewMarriageDocumentHtml(UUID applicationId) {
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Application not found");
+        }
+        return this.documentService.previewMarriageDocumentHtml(marriage);
+    }
+
+    @Override
+    public ApplicationMarriageStatusResponse scheduleRafak(UUID applicationId, RafakScheduleRequest request) {
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Application not found");
+        }
+
+        var app = marriage.getApplication();
+        boolean isMuslim = MarriageConstant.Religion.ISLAM.equals(marriage.getBride().getReligion())
+            && MarriageConstant.Religion.ISLAM.equals(marriage.getGroom().getReligion());
+        if (!isMuslim) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Penjadwalan Rafak KUA hanya berlaku untuk pasangan beragama Islam."
+            );
+        }
+
+        if (ApplicationConstant.ProcessMode.SINGLE.equals(app.getProcessMode())) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Penjadwalan Rafak hanya tersedia untuk mode Workflow (bukan mode Single)."
+            );
+        }
+
+        if (!ApplicationConstant.Status.DONE.equals(app.getStatus())) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Penjadwalan Rafak hanya dapat dilakukan setelah verifikasi berkas selesai (DONE)."
+            );
+        }
+
+        if (isOutsideKua(marriage.getLocationType())
+            && !MarriageConstant.PaymentStatus.APPROVED.equals(marriage.getPaymentStatus())) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Pembayaran PNBP (NTPN & Bukti Bayar) untuk nikah di luar KUA harus diunggah oleh catin dan disetujui petugas sebelum menjadwalkan Rafak."
+            );
+        }
+
+        if (this.rafakScheduleRepository != null) {
+            var schedule = this.rafakScheduleRepository.findFirstByApplicationIdAndDeletedFalse(app.getId())
+                .orElseGet(() -> id.go.kemenag.spn.entity.marriage.RafakSchedule.builder().application(app).build());
+            schedule.setRafakDatetime(request.getRafakDatetime());
+            schedule.setRafakLocation(request.getRafakLocation());
+            schedule.setRafakNotes(request.getRafakNotes());
+            schedule.setStatus(computeEventProgressStatus(app.getStatus(), request.getRafakDatetime().toLocalDate()));
+            var currentUser = this.authService.getCurrentUser();
+            if (currentUser != null) {
+                schedule.setScheduledBy(currentUser.getUsername());
+            }
+            this.rafakScheduleRepository.save(schedule);
+        }
+
+        if (this.telegramService != null && app.getTelegramContact() != null) {
+            String brideName = CommonUtil.buildFullName(marriage.getBride().getFirstName(), marriage.getBride().getLastName(), null);
+            String groomName = CommonUtil.buildFullName(marriage.getGroom().getFirstName(), marriage.getGroom().getLastName(), null);
+            String dtText = request.getRafakDatetime().format(DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm"));
+            this.telegramService.sendRafakSchedule(
+                app.getTelegramContact(),
+                brideName,
+                groomName,
+                dtText,
+                request.getRafakLocation(),
+                request.getRafakNotes()
+            );
+        }
+
+        return buildStatusResponse(app, marriage.getBride(), marriage.getGroom(), marriage);
+    }
+
+    @Override
+    public ApplicationMarriageStatusResponse cancelBeforeWedding(UUID applicationId) {
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Application not found");
+        }
+
+        var app = marriage.getApplication();
+        if (ApplicationConstant.Status.CANCELLED.equals(app.getStatus())) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Pengajuan sudah dibatalkan sebelumnya.");
+        }
+
+        if (marriage.getDatetime() != null && !LocalDateTime.now().isBefore(marriage.getDatetime())) {
+            throw new BusinessErrorException(
+                HttpStatus.BAD_REQUEST,
+                "Pengajuan tidak dapat dibatalkan karena hari-H akad nikah sudah tiba atau terlewati."
+            );
+        }
+
+        app.setStatus(ApplicationConstant.Status.CANCELLED);
+        app = this.applicationService.save(app);
+
+        return buildStatusResponse(app, marriage.getBride(), marriage.getGroom(), marriage);
+    }
+
+    @Override
+    public ApplicationMarriageStatusResponse submitPaymentProof(
+        UUID applicationId,
+        String ntpn,
+        org.springframework.web.multipart.MultipartFile file
+    ) {
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Pengajuan pernikahan tidak ditemukan.");
+        }
+        if (!isOutsideKua(marriage.getLocationType())) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Nikah di dalam KUA tidak memerlukan pembayaran PNBP / NTPN.");
+        }
+        if (ntpn == null || ntpn.isBlank()) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Nomor NTPN wajib diisi.");
+        }
+        if (file != null && !file.isEmpty() && this.marriageAttachmentService != null) {
+            this.marriageAttachmentService.uploadAttachment(applicationId, "BUKTI_BAYAR", file);
+        }
+        marriage.setNtpn(ntpn.trim());
+        marriage.setPaymentStatus(MarriageConstant.PaymentStatus.PENDING_VERIFICATION);
+        marriage.setPaymentNotes(null);
+        marriage = this.marriageService.save(marriage);
+
+        var app = marriage.getApplication();
+        return buildStatusResponse(app, marriage.getBride(), marriage.getGroom(), marriage);
+    }
+
+    @Override
+    public ApplicationMarriageResponse approvePayment(
+        UUID applicationId,
+        id.go.kemenag.spn.dto.marriage.request.PaymentApproveRequest request
+    ) {
+        var user = this.authService.getCurrentUser();
+        if (user == null) {
+            throw new BusinessErrorException(HttpStatus.FORBIDDEN, "Anda tidak memiliki akses.");
+        }
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Pengajuan pernikahan tidak ditemukan.");
+        }
+        if (!isOutsideKua(marriage.getLocationType())) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Nikah di dalam KUA tidak memerlukan verifikasi pembayaran.");
+        }
+
+        boolean approve = request != null && request.isApprove();
+        marriage.setPaymentStatus(approve
+            ? MarriageConstant.PaymentStatus.APPROVED
+            : MarriageConstant.PaymentStatus.REJECTED);
+        marriage.setPaymentVerifiedBy(user.getUsername());
+        marriage.setPaymentVerifiedAt(ZonedDateTime.now());
+        marriage.setPaymentNotes(request != null ? request.getNotes() : null);
+        marriage = this.marriageService.save(marriage);
+
+        var app = marriage.getApplication();
+        if (this.digitalSignatureRepository != null) {
+            String displayName = user.getUsername();
+            String identifier = user.getWorkplaceCode();
+            if (this.userService != null) {
+                var u = this.userService.findByUsername(user.getUsername());
+                if (u != null) {
+                    String base = CommonUtil.buildFullName(u.getFirstName(), u.getLastName(), null);
+                    String withFront = (u.getFrontTitle() != null && !u.getFrontTitle().isBlank()) ? u.getFrontTitle().trim() + " " + base : base;
+                    displayName = (u.getBackTitle() != null && !u.getBackTitle().isBlank()) ? withFront + ", " + u.getBackTitle().trim() : withFront;
+                    if (u.getEmployeeId() != null && !u.getEmployeeId().isBlank()) {
+                        identifier = "NIP. " + u.getEmployeeId().trim();
+                    }
+                }
+            }
+            this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+                .application(app)
+                .signerName(displayName)
+                .signerRole(user.getRole() != null ? user.getRole().name() : "OFFICER")
+                .signerIdentifier(identifier)
+                .signatureData("PAYMENT_VERIFY:" + user.getUsername())
+                .consentText(approve
+                    ? "Verifikasi Pembayaran PNBP (NTPN: " + marriage.getNtpn() + ")"
+                    : "Penolakan Bukti Pembayaran PNBP" + (marriage.getPaymentNotes() != null ? " - " + marriage.getPaymentNotes() : ""))
+                .signedAt(ZonedDateTime.now())
+                .build());
+        }
+
+        return buildApplicationMarriageResponse(app, marriage.getBride(), marriage.getGroom(), marriage);
+    }
+
+    @Override
+    public ApplicationMarriageStatusResponse cancelByFinalKuaApprover(UUID applicationId, String reason) {
+        var user = this.authService.getCurrentUser();
+        if (user == null || !AuthConstant.Role.APPROVER.equals(user.getRole())) {
+            throw new BusinessErrorException(HttpStatus.FORBIDDEN, "Hanya Kepala KUA (APPROVER) yang dapat membatalkan pernikahan setelah disetujui.");
+        }
+        var marriage = this.marriageService.findByApplicationId(applicationId);
+        if (marriage == null) {
+            throw new BusinessErrorException(HttpStatus.NOT_FOUND, "Pengajuan pernikahan tidak ditemukan.");
+        }
+        var app = marriage.getApplication();
+        if (ApplicationConstant.Status.CANCELLED.equals(app.getStatus())) {
+            throw new BusinessErrorException(HttpStatus.BAD_REQUEST, "Pengajuan sudah dibatalkan sebelumnya.");
+        }
+        app.setStatus(ApplicationConstant.Status.CANCELLED);
+        app = this.applicationService.save(app);
+
+        if (this.digitalSignatureRepository != null) {
+            this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+                .application(app)
+                .signerName(user.getUsername())
+                .signerRole("APPROVER")
+                .signerIdentifier(user.getWorkplaceCode())
+                .signatureData("KUA_CANCEL:" + user.getUsername())
+                .consentText("Pembatalan Pernikahan oleh Kepala KUA" + (reason != null && !reason.isBlank() ? ": " + reason.trim() : ""))
+                .signedAt(ZonedDateTime.now())
+                .build());
+        }
+
+        return buildStatusResponse(app, marriage.getBride(), marriage.getGroom(), marriage);
+    }
+
+    private boolean isOutsideKua(MarriageConstant.LocationType locationType) {
+        return locationType != null
+            && !MarriageConstant.LocationType.BRIDE_KUA.equals(locationType)
+            && !MarriageConstant.LocationType.GROOM_KUA.equals(locationType);
+    }
+
+    private MarriageConstant.EventProgressStatus computeEventProgressStatus(
+        ApplicationConstant.Status appStatus,
+        LocalDate eventDate
+    ) {
+        if (ApplicationConstant.Status.CANCELLED.equals(appStatus)) {
+            return MarriageConstant.EventProgressStatus.CANCELLED;
+        }
+        if (eventDate == null) {
+            return MarriageConstant.EventProgressStatus.NOT_SCHEDULED;
+        }
+        LocalDate today = LocalDate.now();
+        if (today.isBefore(eventDate)) {
+            return MarriageConstant.EventProgressStatus.SCHEDULED;
+        }
+        if (today.isEqual(eventDate)) {
+            return MarriageConstant.EventProgressStatus.ON_PROGRESS;
+        }
+        return MarriageConstant.EventProgressStatus.DONE;
+    }
+
     private void validateCoupleData(ApplicationMarriageRequest request, Groom groom, Bride bride) {
         Map<String, String> errors = new HashMap<>();
 
@@ -1459,6 +1890,20 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
         marriage.setApplication(application);
         marriage.setBride(bride);
         marriage.setGroom(groom);
+        if (isOutsideKua(marriage.getLocationType())) {
+            if (request.getNtpn() != null && !request.getNtpn().isBlank()) {
+                marriage.setNtpn(request.getNtpn().trim());
+                marriage.setPaymentStatus(MarriageConstant.PaymentStatus.PENDING_VERIFICATION);
+            } else {
+                marriage.setPaymentStatus(MarriageConstant.PaymentStatus.PENDING_UPLOAD);
+            }
+        } else {
+            marriage.setPaymentStatus(MarriageConstant.PaymentStatus.NOT_REQUIRED);
+        }
+        marriage.setNikahStatus(computeEventProgressStatus(
+            application.getStatus(),
+            marriage.getDatetime() != null ? marriage.getDatetime().toLocalDate() : null
+        ));
 
         return this.marriageService.save(marriage);
     }
@@ -1511,10 +1956,21 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
         var groomMotherResponse = this.groomMotherMapper.convert(groom.getGroomMother());
         var groomPreviousPartnerResponse = this.previousPartnerMapper.convert(groom.getPreviousPartner());
         var marriageResponse = this.marriageMapper.convert(marriage);
+        if (marriageResponse != null) {
+            boolean outsideKua = isOutsideKua(marriage.getLocationType());
+            marriageResponse.setOutsideKua(outsideKua);
+            if (marriageResponse.getPaymentStatus() == null) {
+                marriageResponse.setPaymentStatus(outsideKua
+                    ? MarriageConstant.PaymentStatus.PENDING_UPLOAD
+                    : MarriageConstant.PaymentStatus.NOT_REQUIRED);
+            }
+        }
 
         return ApplicationMarriageResponse
             .builder()
             .applicationId(application.getId())
+            .applicationCode(application.getApplicationCode())
+            .preserveCode(application.getPreserveCode())
             .status(application.getStatus())
             .processId(application.getProcessId())
             .bride(brideResponse)
@@ -1527,6 +1983,354 @@ public class ApplicationMarriageServiceImpl implements ApplicationMarriageServic
             .groomMother(groomMotherResponse)
             .previousGroomPartner(groomPreviousPartnerResponse)
             .marriage(marriageResponse)
+            .build();
+    }
+
+    private String generateApplicationCode(Groom groom, Bride bride, Marriage marriage) {
+        String gInit = (groom != null && groom.getFirstName() != null && !groom.getFirstName().isBlank())
+            ? groom.getFirstName().trim().substring(0, 1).toUpperCase()
+            : "X";
+        String gDob = (groom != null && groom.getBirthDate() != null)
+            ? groom.getBirthDate().format(DateTimeFormatter.ofPattern("ddMM"))
+            : "0000";
+        String bInit = (bride != null && bride.getFirstName() != null && !bride.getFirstName().isBlank())
+            ? bride.getFirstName().trim().substring(0, 1).toUpperCase()
+            : "X";
+        String bDob = (bride != null && bride.getBirthDate() != null)
+            ? bride.getBirthDate().format(DateTimeFormatter.ofPattern("ddMM"))
+            : "0000";
+        String mDate = (marriage != null && marriage.getDatetime() != null)
+            ? marriage.getDatetime().format(DateTimeFormatter.ofPattern("ddMMyy"))
+            : "000000";
+        return gInit + gDob + bInit + bDob + mDate;
+    }
+
+    @Override
+    public List<id.go.kemenag.spn.dto.signature.DigitalSignatureResponse> listSignatures(UUID applicationId) {
+        if (this.digitalSignatureRepository == null || applicationId == null) {
+            return List.of();
+        }
+        return this.digitalSignatureRepository.findAllByApplicationIdAndDeletedFalseOrderBySignedAtAsc(applicationId)
+            .stream()
+            .map(s -> id.go.kemenag.spn.dto.signature.DigitalSignatureResponse.builder()
+                .id(s.getId())
+                .applicationId(applicationId)
+                .signerName(s.getSignerName())
+                .signerRole(s.getSignerRole())
+                .signerIdentifier(s.getSignerIdentifier())
+                .signatureData(s.getSignatureData())
+                .consentText(s.getConsentText())
+                .signedAt(s.getSignedAt())
+                .build())
+            .toList();
+    }
+
+    @Override
+    public id.go.kemenag.spn.dto.base.PageResponse<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse> listParentConsentsForCurrentHandler(int page, int size) {
+        var user = this.authService.getCurrentUser();
+        if (user == null || this.parentConsentRepository == null) {
+            return id.go.kemenag.spn.dto.base.PageResponse.<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse>builder()
+                .content(List.of()).page(0).size(size).totalElements(0).totalPages(0).build();
+        }
+        var result = this.parentConsentRepository.findAllByVillageCodeAndDeletedFalseOrderByCreatedAtDesc(
+            user.getWorkplaceCode(),
+            org.springframework.data.domain.PageRequest.of(Math.max(0, page), Math.max(1, size))
+        );
+        return id.go.kemenag.spn.dto.base.PageResponse.<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse>builder()
+            .content(result.getContent().stream().map(this::toParentConsentResponse).toList())
+            .page(result.getNumber())
+            .size(result.getSize())
+            .totalElements(result.getTotalElements())
+            .totalPages(result.getTotalPages())
+            .build();
+    }
+
+    @Override
+    public id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse approveParentConsent(
+        UUID consentId,
+        id.go.kemenag.spn.dto.parentconsent.ParentConsentApproveRequest request
+    ) {
+        var user = this.authService.getCurrentUser();
+        if (user == null) {
+            throw new BusinessErrorException(HttpStatus.FORBIDDEN, "Anda tidak memiliki akses.");
+        }
+        if (this.parentConsentRepository == null) {
+            throw new BusinessErrorException(HttpStatus.INTERNAL_SERVER_ERROR, "Repository persetujuan orang tua tidak tersedia.");
+        }
+        var consent = this.parentConsentRepository.findByIdAndDeletedFalse(consentId)
+            .orElseThrow(() -> new BusinessErrorException(HttpStatus.NOT_FOUND, "Data persetujuan orang tua tidak ditemukan."));
+
+        if (!consent.getVillageCode().equals(user.getWorkplaceCode())) {
+            throw new BusinessErrorException(HttpStatus.FORBIDDEN, "Anda bukan petugas desa domisili calon pengantin yang bersangkutan.");
+        }
+
+        consent.setStatus(request.isApprove()
+            ? id.go.kemenag.spn.entity.marriage.ParentConsent.Status.APPROVED
+            : id.go.kemenag.spn.entity.marriage.ParentConsent.Status.REJECTED);
+        consent.setNotes(request.getNotes());
+        consent.setApprovedBy(user.getUsername());
+        consent.setApprovedAt(ZonedDateTime.now());
+        consent = this.parentConsentRepository.save(consent);
+
+        var app = consent.getApplication();
+        if (this.digitalSignatureRepository != null) {
+            String party = consent.getParty() != null ? consent.getParty().toUpperCase() : "";
+            String sigRole = switch (party) {
+                case "GUARDIAN" -> "GUARDIAN";
+                case "BRIDE_FATHER" -> "BRIDE_FATHER";
+                case "BRIDE_MOTHER" -> "BRIDE_MOTHER";
+                case "GROOM_FATHER" -> "GROOM_FATHER";
+                case "GROOM_MOTHER" -> "GROOM_MOTHER";
+                case "BRIDE" -> "BRIDE_PARENT";
+                case "GROOM" -> "GROOM_PARENT";
+                default -> "PARENT_GUARDIAN";
+            };
+            String sigConsentText = switch (party) {
+                case "GUARDIAN" -> "Persetujuan Wali Nikah & Surat Pengantar Wali (" + consent.getVillageName() + ")";
+                case "BRIDE_FATHER" -> "Izin Ayah Pengantin Wanita (<21 Tahun) - " + consent.getChildName();
+                case "BRIDE_MOTHER" -> "Izin Ibu Pengantin Wanita (<21 Tahun) - " + consent.getChildName();
+                case "GROOM_FATHER" -> "Izin Ayah Pengantin Pria (<21 Tahun) - " + consent.getChildName();
+                case "GROOM_MOTHER" -> "Izin Ibu Pengantin Pria (<21 Tahun) - " + consent.getChildName();
+                case "BRIDE" -> "Izin Orang Tua Pengantin Wanita (<21 Tahun) - " + consent.getChildName();
+                case "GROOM" -> "Izin Orang Tua Pengantin Pria (<21 Tahun) - " + consent.getChildName();
+                default -> "Izin Orang Tua / Wali (<21 Tahun) - " + consent.getChildName();
+            };
+            this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+                .application(app)
+                .signerName(consent.getParentName())
+                .signerRole(sigRole)
+                .signerIdentifier("Verifikasi Petugas: " + user.getUsername())
+                .signatureData("VERIFIED_IN_PERSON:" + user.getUsername())
+                .consentText(sigConsentText)
+                .signedAt(ZonedDateTime.now())
+                .build());
+        }
+
+        if (!request.isApprove()) {
+            app.setStatus(ApplicationConstant.Status.CANCELLED);
+            this.applicationService.save(app);
+        } else {
+            var allConsents = this.parentConsentRepository.findAllByApplicationIdAndDeletedFalseOrderByCreatedAtAsc(app.getId());
+            boolean allApproved = allConsents.stream()
+                .allMatch(c -> id.go.kemenag.spn.entity.marriage.ParentConsent.Status.APPROVED.equals(c.getStatus()));
+            if (allApproved && ApplicationConstant.Status.WAITING_PARENT_APPROVAL.equals(app.getStatus())) {
+                app.setStatus(ApplicationConstant.Status.PROCESSED);
+                this.applicationService.save(app);
+            }
+        }
+
+        return toParentConsentResponse(consent);
+    }
+
+    private void saveApplicantDigitalSignature(
+        Application application,
+        ApplicationMarriageCreateRequest request,
+        Bride bride,
+        Groom groom
+    ) {
+        if (this.digitalSignatureRepository == null) return;
+        var sigReq = request.getDigitalSignature();
+        String brideFullName = CommonUtil.buildFullName(bride.getFirstName(), bride.getLastName(), null);
+        String groomFullName = CommonUtil.buildFullName(groom.getFirstName(), groom.getLastName(), null);
+        String sigData = (sigReq != null && sigReq.getSignatureData() != null && !sigReq.getSignatureData().isBlank())
+            ? sigReq.getSignatureData()
+            : "DIGITAL_CONSENT:" + brideFullName + " & " + groomFullName;
+        ZonedDateTime now = ZonedDateTime.now();
+
+        this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+            .application(application)
+            .signerName(brideFullName)
+            .signerRole("APPLICANT_BRIDE")
+            .signerIdentifier(bride.getIdentityId())
+            .signatureData(sigData)
+            .consentText("Persetujuan & Kebenaran Data Pendaftaran (Calon Pengantin Wanita)")
+            .signedAt(now)
+            .build());
+
+        this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+            .application(application)
+            .signerName(groomFullName)
+            .signerRole("APPLICANT_GROOM")
+            .signerIdentifier(groom.getIdentityId())
+            .signatureData(sigData)
+            .consentText("Persetujuan & Kebenaran Data Pendaftaran (Calon Pengantin Pria)")
+            .signedAt(now)
+            .build());
+    }
+
+    private void recordOfficerSignature(
+        Application application,
+        id.go.kemenag.spn.entity.ApplicationHandler handler,
+        ApplicationConstant.ApprovedStatus approvedStatus
+    ) {
+        if (this.digitalSignatureRepository == null || handler == null) return;
+        String displayName = handler.getUsername();
+        String identifier = handler.getWorkplaceCode();
+        if (this.userService != null) {
+            var u = this.userService.findByUsername(handler.getUsername());
+            if (u != null) {
+                String base = CommonUtil.buildFullName(u.getFirstName(), u.getLastName(), null);
+                String withFront = (u.getFrontTitle() != null && !u.getFrontTitle().isBlank()) ? u.getFrontTitle().trim() + " " + base : base;
+                displayName = (u.getBackTitle() != null && !u.getBackTitle().isBlank()) ? withFront + ", " + u.getBackTitle().trim() : withFront;
+                if (u.getEmployeeId() != null && !u.getEmployeeId().isBlank()) {
+                    identifier = "NIP. " + u.getEmployeeId().trim();
+                }
+            }
+        }
+        boolean approved = ApplicationConstant.ApprovedStatus.APPROVED.equals(approvedStatus);
+        String roleName = handler.getRole() != null ? handler.getRole().name() : "OFFICER";
+        String context = switch (roleName) {
+            case "REGISTRAR" -> approved ? "Verifikasi Berkas Tingkat Desa" : "Penolakan Berkas Tingkat Desa";
+            case "HEADMAN" -> approved ? "Pengesahan Surat Pengantar Desa" : "Penolakan Pengesahan Desa";
+            case "OFFICER" -> approved ? "Verifikasi Berkas Tingkat KUA" : "Penolakan Berkas KUA";
+            case "APPROVER" -> approved ? "Persetujuan Akhir Kepala KUA" : "Penolakan Akhir Kepala KUA";
+            default -> approved ? "Persetujuan Berkas" : "Penolakan Berkas";
+        };
+        this.digitalSignatureRepository.save(id.go.kemenag.spn.entity.marriage.DigitalSignature.builder()
+            .application(application)
+            .signerName(displayName)
+            .signerRole(roleName)
+            .signerIdentifier(identifier)
+            .signatureData("OFFICER_APPROVAL:" + handler.getUsername() + ":" + approvedStatus.name())
+            .consentText(context)
+            .signedAt(ZonedDateTime.now())
+            .build());
+    }
+
+    private List<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse> evaluateAndSaveParentConsents(
+        Application application,
+        Bride bride,
+        BrideFather brideFather,
+        BrideMother brideMother,
+        Groom groom,
+        GroomFather groomFather,
+        GroomMother groomMother,
+        Guardian guardian,
+        Marriage marriage
+    ) {
+        if (this.parentConsentRepository == null) return List.of();
+        LocalDate refDate = (marriage != null && marriage.getDatetime() != null)
+            ? marriage.getDatetime().toLocalDate()
+            : LocalDate.now();
+        List<id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse> results = new ArrayList<>();
+
+        if (bride != null && bride.getBirthDate() != null) {
+            int brideAge = java.time.Period.between(bride.getBirthDate(), refDate).getYears();
+            if (brideAge < 21) {
+                String brideFullName = CommonUtil.buildFullName(bride.getFirstName(), bride.getLastName(), null);
+                if (brideFather != null && !brideFather.isDeceased()) {
+                    var saved = this.parentConsentRepository.save(id.go.kemenag.spn.entity.marriage.ParentConsent.builder()
+                        .application(application)
+                        .party("BRIDE_FATHER")
+                        .childName(brideFullName)
+                        .childIdentityId(bride.getIdentityId())
+                        .childAge(brideAge)
+                        .parentName(CommonUtil.buildFullName(brideFather.getFirstName(), brideFather.getLastName(), null))
+                        .villageCode(bride.getSubDistrictCode())
+                        .villageName(bride.getSubDistrictName())
+                        .status(id.go.kemenag.spn.entity.marriage.ParentConsent.Status.PENDING_PARENT_VISIT)
+                        .build());
+                    results.add(toParentConsentResponse(saved));
+                }
+                if (brideMother != null && !brideMother.isDeceased()) {
+                    var saved = this.parentConsentRepository.save(id.go.kemenag.spn.entity.marriage.ParentConsent.builder()
+                        .application(application)
+                        .party("BRIDE_MOTHER")
+                        .childName(brideFullName)
+                        .childIdentityId(bride.getIdentityId())
+                        .childAge(brideAge)
+                        .parentName(CommonUtil.buildFullName(brideMother.getFirstName(), brideMother.getLastName(), null))
+                        .villageCode(bride.getSubDistrictCode())
+                        .villageName(bride.getSubDistrictName())
+                        .status(id.go.kemenag.spn.entity.marriage.ParentConsent.Status.PENDING_PARENT_VISIT)
+                        .build());
+                    results.add(toParentConsentResponse(saved));
+                }
+            }
+        }
+
+        if (groom != null && groom.getBirthDate() != null) {
+            int groomAge = java.time.Period.between(groom.getBirthDate(), refDate).getYears();
+            if (groomAge < 21) {
+                String groomFullName = CommonUtil.buildFullName(groom.getFirstName(), groom.getLastName(), null);
+                if (groomFather != null && !groomFather.isDeceased()) {
+                    var saved = this.parentConsentRepository.save(id.go.kemenag.spn.entity.marriage.ParentConsent.builder()
+                        .application(application)
+                        .party("GROOM_FATHER")
+                        .childName(groomFullName)
+                        .childIdentityId(groom.getIdentityId())
+                        .childAge(groomAge)
+                        .parentName(CommonUtil.buildFullName(groomFather.getFirstName(), groomFather.getLastName(), null))
+                        .villageCode(groom.getSubDistrictCode())
+                        .villageName(groom.getSubDistrictName())
+                        .status(id.go.kemenag.spn.entity.marriage.ParentConsent.Status.PENDING_PARENT_VISIT)
+                        .build());
+                    results.add(toParentConsentResponse(saved));
+                }
+                if (groomMother != null && !groomMother.isDeceased()) {
+                    var saved = this.parentConsentRepository.save(id.go.kemenag.spn.entity.marriage.ParentConsent.builder()
+                        .application(application)
+                        .party("GROOM_MOTHER")
+                        .childName(groomFullName)
+                        .childIdentityId(groom.getIdentityId())
+                        .childAge(groomAge)
+                        .parentName(CommonUtil.buildFullName(groomMother.getFirstName(), groomMother.getLastName(), null))
+                        .villageCode(groom.getSubDistrictCode())
+                        .villageName(groom.getSubDistrictName())
+                        .status(id.go.kemenag.spn.entity.marriage.ParentConsent.Status.PENDING_PARENT_VISIT)
+                        .build());
+                    results.add(toParentConsentResponse(saved));
+                }
+            }
+        }
+
+        if (guardian != null
+            && !MarriageConstant.GuardianStatus.HAKIM.equals(guardian.getStatus())
+            && bride != null) {
+            int brideAge = (bride.getBirthDate() != null)
+                ? java.time.Period.between(bride.getBirthDate(), refDate).getYears()
+                : 21;
+            String guardianName = CommonUtil.buildFullName(guardian.getFirstName(), guardian.getLastName(), null);
+            String guardianVillageCode = (guardian.getSubDistrictCode() != null && !guardian.getSubDistrictCode().isBlank())
+                ? guardian.getSubDistrictCode()
+                : bride.getSubDistrictCode();
+            String guardianVillageName = (guardian.getSubDistrictName() != null && !guardian.getSubDistrictName().isBlank())
+                ? guardian.getSubDistrictName()
+                : bride.getSubDistrictName();
+            var saved = this.parentConsentRepository.save(id.go.kemenag.spn.entity.marriage.ParentConsent.builder()
+                .application(application)
+                .party("GUARDIAN")
+                .childName(CommonUtil.buildFullName(bride.getFirstName(), bride.getLastName(), null))
+                .childIdentityId(guardian.getIdentityId() != null ? guardian.getIdentityId() : bride.getIdentityId())
+                .childAge(brideAge)
+                .parentName(guardianName)
+                .villageCode(guardianVillageCode)
+                .villageName(guardianVillageName)
+                .status(id.go.kemenag.spn.entity.marriage.ParentConsent.Status.PENDING_PARENT_VISIT)
+                .build());
+            results.add(toParentConsentResponse(saved));
+        }
+
+        return results;
+    }
+
+    private id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse toParentConsentResponse(
+        id.go.kemenag.spn.entity.marriage.ParentConsent c
+    ) {
+        return id.go.kemenag.spn.dto.parentconsent.ParentConsentResponse.builder()
+            .id(c.getId())
+            .applicationId(c.getApplication() != null ? c.getApplication().getId() : null)
+            .party(c.getParty())
+            .childName(c.getChildName())
+            .childIdentityId(c.getChildIdentityId())
+            .childAge(c.getChildAge())
+            .parentName(c.getParentName())
+            .villageCode(c.getVillageCode())
+            .villageName(c.getVillageName())
+            .status(c.getStatus().name())
+            .notes(c.getNotes())
+            .approvedBy(c.getApprovedBy())
+            .approvedAt(c.getApprovedAt())
             .build();
     }
 }

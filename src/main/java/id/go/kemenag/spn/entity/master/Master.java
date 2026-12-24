@@ -42,4 +42,13 @@ public class Master extends BaseEntity {
 
     @Column
     private String description;
+
+    @Column
+    private Double latitude;
+
+    @Column
+    private Double longitude;
+
+    @Column(columnDefinition = "TEXT")
+    private String address;
 }

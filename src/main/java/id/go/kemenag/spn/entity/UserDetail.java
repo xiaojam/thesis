@@ -30,10 +30,19 @@ public class UserDetail extends BaseEntity {
     private AuthConstant.Role role;
 
     @Column
+    private String frontTitle;
+
+    @Column
     private String firstName;
 
     @Column
     private String lastName;
+
+    @Column
+    private String backTitle;
+
+    @Column
+    private String employeeId;
 
     @Column
     @NotBlank
@@ -44,4 +53,7 @@ public class UserDetail extends BaseEntity {
 
     @Column
     private String workplaceName;
+
+    @Column(columnDefinition = "TEXT")
+    private String allowedIp;
 }

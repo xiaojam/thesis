@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="id" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <title>Lampiran: Histori Alur Persetujuan</title>
+    <style>
+        @page { size: A4; margin: 2cm }
+        body { font-family: 'Times New Roman', serif; font-size: 10pt; line-height: 1.45; }
+        .title { font-weight: bold; font-size: 11.5pt; margin-bottom: 14px; }
+
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+        th { background-color: #f2f2f2; text-align: left; font-weight: bold; }
+        th, td { border: 1px solid #333; padding: 7px 8px; vertical-align: top; }
+
+        .no-col { width: 5%; text-align: center; }
+        .role-col { width: 18%; }
+        .name-col { width: 25%; }
+        .type-col { width: 13%; }
+        .ctx-col { width: 21%; }
+        .date-col { width: 18%; }
+    </style>
+</head>
+<body>
+
+<div class="title">
+    Lampiran: Histori Alur Persetujuan
+</div>
+
+<table>
+    <thead>
+    <tr>
+        <th class="no-col">No</th>
+        <th class="role-col">Jabatan</th>
+        <th class="name-col">Nama</th>
+        <th class="type-col">Jenis</th>
+        <th class="ctx-col">Persetujuan</th>
+        <th class="date-col">Tanggal Disetujui</th>
+    </tr>
+    </thead>
+    <tbody>
+    <tr th:each="sig, iter : ${ctx.signatures}">
+        <td class="no-col" th:text="${iter.count}">1</td>
+        <td class="role-col" th:text="${sig.roleLabel}">Jabatan</td>
+        <td class="name-col">
+            <div style="font-weight: bold;" th:text="${sig.signerName}">Nama</div>
+            <div style="font-size: 8.5pt; color: #444;" th:if="${sig.signerIdentifier != null}" th:text="${sig.signerIdentifier}">NIP</div>
+        </td>
+        <td class="type-col" th:text="${sig.signatureType}">Paraf</td>
+        <td class="ctx-col" th:text="${sig.consentText}">Konteks</td>
+        <td class="date-col" th:text="${sig.signedAtFormatted}">Tanggal</td>
+    </tr>
+    </tbody>
+</table>
+
+<div style="margin-top: 18px; font-size: 9.5pt;">
+    <p style="margin: 4px 0;">
+        Diajukan oleh <strong th:text="${ctx.bride.fullName + ' &amp; ' + ctx.groom.fullName}">Calon Pengantin</strong>.
+    </p>
+    <p style="margin: 4px 0;">
+        Dokumen ini telah melalui proses persetujuan secara daring/elektronik sebelum QR Code dibubuhkan.
+    </p>
+    <p style="margin: 4px 0;">
+        Scan QR Code yang ada pada dokumen ini untuk verifikasi.
+    </p>
+</div>
+
+</body>
+</html>

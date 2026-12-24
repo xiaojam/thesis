@@ -27,6 +27,12 @@ public class ApplicationMarriageResponse {
     @JsonProperty("application_id")
     private UUID applicationId;
 
+    @JsonProperty("application_code")
+    private String applicationCode;
+
+    @JsonProperty("preserve_code")
+    private String preserveCode;
+
     @JsonProperty("status")
     private ApplicationConstant.Status status;
 

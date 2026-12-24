@@ -32,20 +32,13 @@ public class DocumentConstant {
 
         // HISTORY
         UPDATE_HISTORY,
-
-        // Divorce Documents
-        PROPERTY,
-        CHILD_CUSTODY,
-        COMPLETE,
-        BASIC,
-
+        DIGITAL_SIGNATURE,
 
         NONE,
     }
 
     public enum ServiceType {
         MARRIAGE,
-        DIVORCE,
     }
 
     public enum BundleMarriageType {

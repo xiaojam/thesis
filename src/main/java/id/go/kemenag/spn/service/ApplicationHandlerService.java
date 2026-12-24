@@ -1,6 +1,5 @@
 package id.go.kemenag.spn.service;
 
-import id.go.kemenag.spn.dto.application.request.ApplicationDivorceCreateRequest;
 import id.go.kemenag.spn.dto.application.request.ApplicationMarriageCreateRequest;
 import id.go.kemenag.spn.entity.Application;
 import id.go.kemenag.spn.entity.ApplicationHandler;
@@ -18,14 +17,9 @@ public interface ApplicationHandlerService {
      */
     Boolean setInitialMarriageHandler(Application application, ApplicationMarriageCreateRequest request);
 
-    /**
-     *
-     * @return TRUE if location type isn't OTHER
-     */
-    Boolean setInitialDivorceHandler(Application application, ApplicationDivorceCreateRequest request);
-
-
-    ApplicationHandler  validateHandler(UUID applicationId);
+    ApplicationHandler validateHandler(UUID applicationId);
 
     ApplicationHandler getLastHandler(List<ApplicationHandler> handlers);
+
+    List<ApplicationHandler> findAllByApplicationId(UUID applicationId);
 }

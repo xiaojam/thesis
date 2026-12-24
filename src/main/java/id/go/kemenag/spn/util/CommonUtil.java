@@ -1,6 +1,5 @@
 package id.go.kemenag.spn.util;
 
-import id.go.kemenag.spn.constant.DivorceConstant;
 import id.go.kemenag.spn.constant.MarriageConstant;
 
 import java.text.NumberFormat;
@@ -212,17 +211,6 @@ public class CommonUtil {
         };
     }
 
-    public static String normalizeGender(DivorceConstant.Gender gender) {
-        if (gender == null) {
-            return "";
-        }
-
-        return switch (gender) {
-            case MALE -> "Laki-laki";
-            case FEMALE -> "Perempuan";
-        };
-    }
-
     public static String normalizeMaritalStatus(MarriageConstant.MaritalStatus status, Boolean isMale) {
         if (status == null) {
             return "";
@@ -255,23 +243,6 @@ public class CommonUtil {
     }
 
     public static String normalizeReligion(MarriageConstant.Religion religion) {
-        if (religion == null) {
-            return "";
-        }
-
-        return switch (religion) {
-            case ISLAM -> "Islam";
-            case CHRISTIAN -> "Protestan";
-            case CATHOLIC -> "Katolik";
-            case HINDU -> "Hindu";
-            case BUDDHA -> "Buddha";
-            case KONG_HU_CHU -> "Konghucu";
-            case BELIEVE -> "Kepercayaan";
-        };
-    }
-
-
-    public static String normalizeReligion(DivorceConstant.Religion religion) {
         if (religion == null) {
             return "";
         }
@@ -446,7 +417,7 @@ public class CommonUtil {
     public static String formatCurrency(Double amount) {
         if (amount == null) return null;
 
-        NumberFormat currencyFormatter = NumberFormat.getCurrencyInstance(Locale.of("id", "ID"));
+        NumberFormat currencyFormatter = NumberFormat.getCurrencyInstance(new Locale("id", "ID"));
         currencyFormatter.setMinimumFractionDigits(0);
         currencyFormatter.setMaximumFractionDigits(0);
 

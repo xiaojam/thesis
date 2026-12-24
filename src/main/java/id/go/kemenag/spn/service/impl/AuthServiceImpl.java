@@ -40,14 +40,65 @@ public class AuthServiceImpl implements AuthService {
     @Autowired
     private RedisService redisService;
 
+    @Autowired(required = false)
+    private id.go.kemenag.spn.repository.UserRepository userRepository;
+
+    @Autowired(required = false)
+    private jakarta.servlet.http.HttpServletRequest httpServletRequest;
+
+    private final java.util.Map<String, long[]> failedAttempts = new java.util.concurrent.ConcurrentHashMap<>();
+
     @Override
     public LoginResponse login(LoginRequest request) {
-        Authentication authentication = this.authenticationManager.authenticate(
-            new UsernamePasswordAuthenticationToken(
-                request.getUsername(),
-                request.getPassword()
-            )
-        );
+        String clientIp = id.go.kemenag.spn.config.filter.RateLimitFilter.extractClientIp(httpServletRequest);
+        String lockKey = request.getUsername() + "|" + clientIp;
+        long now = System.currentTimeMillis();
+        long[] attempts = failedAttempts.get(lockKey);
+        if (attempts != null && attempts[0] >= 5 && (now - attempts[1]) < 300_000L) {
+            throw new BusinessErrorException(
+                HttpStatus.TOO_MANY_REQUESTS,
+                "Terlalu banyak percobaan login gagal. Silakan coba lagi dalam 5 menit."
+            );
+        }
+
+        if (userRepository != null) {
+            var userEntityOpt = userRepository.findFirstByUsernameAndDeletedFalse(request.getUsername());
+            if (userEntityOpt.isPresent()) {
+                String allowedIp = userEntityOpt.get().getAllowedIp();
+                if (allowedIp != null && !allowedIp.isBlank()) {
+                    boolean matched = java.util.Arrays.stream(allowedIp.split(","))
+                        .map(id.go.kemenag.spn.config.filter.RateLimitFilter::normalizeIp)
+                        .anyMatch(ip -> ip.equals("*") || ip.equals(clientIp));
+                    if (!matched) {
+                        throw new BusinessErrorException(
+                            HttpStatus.FORBIDDEN,
+                            "Login ditolak: IP Anda (" + clientIp + ") tidak sesuai dengan IP yang terdaftar untuk akun ini."
+                        );
+                    }
+                }
+            }
+        }
+
+        Authentication authentication;
+        try {
+            authentication = this.authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(
+                    request.getUsername(),
+                    request.getPassword()
+                )
+            );
+        } catch (Exception ex) {
+            failedAttempts.compute(lockKey, (k, existing) -> {
+                if (existing == null || (now - existing[1]) >= 300_000L) {
+                    return new long[]{1, now};
+                }
+                existing[0]++;
+                existing[1] = now;
+                return existing;
+            });
+            throw ex;
+        }
+        failedAttempts.remove(lockKey);
 
         UserDetails user = (UserDetails) authentication.getPrincipal();
 

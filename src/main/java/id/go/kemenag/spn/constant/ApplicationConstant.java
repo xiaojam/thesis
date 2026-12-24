@@ -13,6 +13,7 @@ public class ApplicationConstant {
 
     public enum Status {
         CREATED,
+        WAITING_PARENT_APPROVAL,
         PROCESSED,
         CANCELLED,
         TRADITIONAL_PROCESS,
@@ -21,7 +22,11 @@ public class ApplicationConstant {
 
     public enum Type {
         MARRIAGE,
-        DIVORCE,
+    }
+
+    public enum ProcessMode {
+        WORKFLOW,
+        SINGLE,
     }
 
     public enum ApprovedStatus {
